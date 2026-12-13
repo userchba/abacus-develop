@@ -55,6 +55,110 @@ constexpr int LIBRPA_ABF_OVERLAP_V1_KIND_ACTIVE = 1;
 static_assert(sizeof(std::complex<double>) == 2 * sizeof(double),
               "LibRPA v1 binary output expects complex<double> as two doubles.");
 
+// One ordered list of translations per atom pair. The real-space tensors
+// outlive the transform. Never modify a map from an OpenMP worker.
+template <typename T>
+struct OverlapTerm
+{
+    ModuleBase::Vector3<double> displacement;
+    const T* ss;
+    const T* s;
+};
+
+using OverlapTensor = RI::Tensor<std::complex<double>>;
+
+inline void reduce_overlap(OverlapTensor& block)
+{
+    const std::size_t count = block.get_shape_all();
+    const std::size_t limit = std::numeric_limits<int>::max();
+    for (std::size_t pos = 0; pos < count; )
+    {
+        const int chunk = static_cast<int>(std::min(limit, count - pos));
+        Parallel_Reduce::reduce_all(block.ptr() + pos, chunk);
+        pos += chunk;
+    }
+}
+
+// Reuse an input tile across several q points. Each (q, element) has one
+// writer and sees exactly the original translation order. No BLAS or MPI here.
+template <typename T>
+inline void accumulate_overlap(const std::vector<OverlapTerm<T>>& terms,
+                               const std::vector<std::complex<double>>& phases,
+                               const std::vector<OverlapTensor*>& blocks,
+                               const bool small_small)
+{
+    const std::size_t count = blocks.front()->get_shape_all();
+    const std::size_t tile = 1024;
+    const int width = 4;
+    const int nq = static_cast<int>(blocks.size());
+#pragma omp parallel for collapse(2) schedule(static) if (count * nq >= 4096)
+    for (int first = 0; first < nq; first += width)
+    {
+        for (std::size_t start = 0; start < count; start += tile)
+        {
+            const std::size_t end = std::min(start + tile, count);
+            const int last = std::min(first + width, nq);
+            for (std::size_t r = 0; r < terms.size(); ++r)
+            {
+                const T* src = small_small ? terms[r].ss : terms[r].s;
+                for (int k = first; k < last; ++k)
+                {
+                    const auto phase = phases[r * nq + k];
+                    auto* dst = blocks[k]->ptr();
+                    for (std::size_t i = start; i < end; ++i)
+                    {
+                        dst[i] += src[i] * phase;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// At Gamma every phase is one. A worker owns both outputs of an atom
+// pair, including zero initialization. Keep the translation order intact.
+template <typename T>
+struct GammaOverlapPair
+{
+    std::size_t rows;
+    std::size_t small_cols;
+    std::size_t full_cols;
+    OverlapTensor* ss;
+    OverlapTensor* s;
+    std::vector<OverlapTerm<T>> terms;
+};
+
+template <typename T>
+inline void accumulate_gamma_overlap(const std::vector<GammaOverlapPair<T>>& pairs)
+{
+#pragma omp parallel for schedule(dynamic)
+    for (std::size_t p = 0; p < pairs.size(); ++p)
+    {
+        const auto& pair = pairs[p];
+        *pair.ss = OverlapTensor({pair.rows, pair.small_cols});
+        *pair.s = OverlapTensor({pair.rows, pair.full_cols});
+        const auto add = [](OverlapTensor& block, const T* src)
+        {
+            const std::size_t size = block.get_shape_all();
+            const auto zero = [](const T& value) { return value == T{}; };
+            if (std::all_of(src, src + size, zero))
+            {
+                return;
+            }
+            auto* dst = block.ptr();
+            for (std::size_t i = 0; i < size; ++i)
+            {
+                dst[i] += src[i];
+            }
+        };
+        for (const auto& term : pair.terms)
+        {
+            add(*pair.ss, term.ss);
+            add(*pair.s, term.s);
+        }
+    }
+}
+
 inline void trim_malloc_cache()
 {
 #if defined(__GLIBC__)
@@ -2498,63 +2602,133 @@ void RPA_LRI<T, Tdata>::out_abfs_overlap_v1(const UnitCell& ucell,
 
     std::map<TA, std::map<TAq, RI::Tensor<std::complex<double>>>> olp_q_ss;
     std::map<TA, std::map<TAq, RI::Tensor<std::complex<double>>>> olp_q_s;
-    for (int ik = 0; ik != nks_tot; ik++)
+    // Use atom pairs for Gamma supercells. Few pairs still benefit from
+    // tiling within each matrix. A lone nonzero q needs the full phase.
+    const Tq gamma{};
+    const bool gamma_pairs = nks_tot == 1 && ucell.nat >= 4
+                             && RI_Util::Vector3_to_array3(p_kv->kvec_c[0]) == gamma;
+    std::vector<RpaLriDetail::GammaOverlapPair<Tdata>> pending;
+    // Allocate a zero contribution even on ranks without this atom pair.
+    // Insert serially, then give workers pointers to independent tensors.
+    for (int I = 0; I < ucell.nat; ++I)
     {
-        for (auto& Ip: overlap_abfs_abfs)
+        const auto mu = index_abfs_s[ucell.iat2it[I]].count_size;
+        for (int J = 0; J < ucell.nat; ++J)
         {
-            auto I = Ip.first;
-            for (auto& JPp: Ip.second)
+            const auto ns = index_abfs_s[ucell.iat2it[J]].count_size;
+            const auto nl = index_abfs[ucell.iat2it[J]].count_size;
+            std::vector<RpaLriDetail::OverlapTerm<Tdata>> terms;
+            const auto ip = overlap_abfs_abfs.find(I);
+            if (ip != overlap_abfs_abfs.end())
             {
-                auto J = JPp.first.first;
-                auto R = JPp.first.second;
-                auto q = RI_Util::Vector3_to_array3(p_kv->kvec_c[ik]);
-                RI::Tensor<std::complex<double>> tmp_olp_ss
-                    = RI::Global_Func::convert<std::complex<double>>(JPp.second);
-                RI::Tensor<std::complex<double>> tmp_olp_s
-                    = RI::Global_Func::convert<std::complex<double>>(overlap_abfs_abf[I][{J, R}]);
-                if (olp_q_ss[I][{J, q}].empty())
+                const auto& row = ip->second;
+                TC lowest;
+                lowest.fill(std::numeric_limits<Tcell>::lowest());
+                for (auto jt = row.lower_bound({J, lowest}); jt != row.end() && jt->first.first == J; ++jt)
                 {
-                    olp_q_ss[I][{J, q}] = RI::Tensor<std::complex<double>>({tmp_olp_ss.shape[0], tmp_olp_ss.shape[1]});
-                    olp_q_s[I][{J, q}] = RI::Tensor<std::complex<double>>({tmp_olp_s.shape[0], tmp_olp_s.shape[1]});
+                    const auto& ss = jt->second;
+                    const auto& s = overlap_abfs_abf.at(I).at(jt->first);
+                    if (ss.shape[0] != mu || ss.shape[1] != ns || s.shape[0] != mu || s.shape[1] != nl)
+                    {
+                        throw std::runtime_error("Inconsistent real-space overlap shape.");
+                    }
+                    terms.push_back({RI_Util::array3_to_Vector3(jt->first.second) * ucell.latvec,
+                                     ss.ptr(), s.ptr()});
                 }
-                const double arg = 1 * (p_kv->kvec_c[ik] * (RI_Util::array3_to_Vector3(R) * ucell.latvec))
-                                   * ModuleBase::TWO_PI;
-                const std::complex<double> kphase = std::complex<double>(cos(arg), sin(arg));
-                olp_q_ss[I][{J, q}] = olp_q_ss[I][{J, q}] + tmp_olp_ss * kphase;
-                olp_q_s[I][{J, q}] = olp_q_s[I][{J, q}] + tmp_olp_s * kphase;
+            }
+
+            if (gamma_pairs)
+            {
+                // Bound the queued metadata independently of supercell size.
+                pending.push_back({mu, ns, nl, &olp_q_ss[I][{J, gamma}], &olp_q_s[I][{J, gamma}], std::move(terms)});
+                if (pending.size() == 256)
+                {
+                    RpaLriDetail::accumulate_gamma_overlap(pending);
+                    pending.clear();
+                }
+                continue;
+            }
+
+            // Drop only translations for which BOTH matrices are exactly zero.
+            const auto zero = [](const Tdata& x) { return x == Tdata{}; };
+            std::vector<unsigned char> keep(terms.size());
+#pragma omp parallel for schedule(static) if (terms.size() > 32)
+            for (std::size_t r = 0; r < terms.size(); ++r)
+            {
+                keep[r] = !std::all_of(terms[r].ss, terms[r].ss + mu * ns, zero)
+                          || !std::all_of(terms[r].s, terms[r].s + mu * nl, zero);
+            }
+            std::size_t active = 0;
+            for (std::size_t r = 0; r < terms.size(); ++r)
+            {
+                if (keep[r])
+                {
+                    terms[active++] = terms[r];
+                }
+            }
+            terms.resize(active);
+
+            // Bound phase storage. A repeated coordinate shares an output
+            // tensor, so finish its earlier occurrence before processing it.
+            for (int begin = 0; begin < nks_tot; )
+            {
+                std::set<Tq> seen;
+                std::vector<RpaLriDetail::OverlapTensor*> ss;
+                std::vector<RpaLriDetail::OverlapTensor*> s;
+                for (int ik = begin; ik < nks_tot && ik - begin < 32; ++ik)
+                {
+                    const auto q = RI_Util::Vector3_to_array3(p_kv->kvec_c[ik]);
+                    if (!seen.insert(q).second)
+                    {
+                        break;
+                    }
+                    ss.push_back(&olp_q_ss[I][{J, q}]);
+                    s.push_back(&olp_q_s[I][{J, q}]);
+                }
+                const int nq = static_cast<int>(ss.size());
+                std::vector<std::complex<double>> phases(terms.size() * nq);
+#pragma omp parallel for schedule(static) if (nq > 1 && mu * (ns + nl) * nq >= 4096)
+                for (int k = 0; k < nq; ++k)
+                {
+                    if (ss[k]->empty())
+                    {
+                        *ss[k] = RpaLriDetail::OverlapTensor({mu, ns});
+                        *s[k] = RpaLriDetail::OverlapTensor({mu, nl});
+                    }
+                    for (std::size_t r = 0; r < terms.size(); ++r)
+                    {
+                        const double arg = (p_kv->kvec_c[begin + k] * terms[r].displacement) * ModuleBase::TWO_PI;
+                        phases[r * nq + k] = {cos(arg), sin(arg)};
+                    }
+                }
+                if (!terms.empty())
+                {
+                    RpaLriDetail::accumulate_overlap(terms, phases, ss, true);
+                    RpaLriDetail::accumulate_overlap(terms, phases, s, false);
+                }
+                begin += nq;
             }
         }
     }
 
-    for (int I = 0; I != ucell.nat; I++)
+    if (!pending.empty())
     {
-        for (int J = 0; J != ucell.nat; J++)
+        RpaLriDetail::accumulate_gamma_overlap(pending);
+    }
+
+    // Parallel_Reduce uses MPI_COMM_WORLD. All ranks, including empty
+    // owners, call it in the same order, outside the OpenMP regions.
+    if (this->runtime.nproc > 1)
+    {
+        for (int I = 0; I < ucell.nat; ++I)
         {
-            for (int ik = 0; ik != nks_tot; ik++)
+            for (int J = 0; J < ucell.nat; ++J)
             {
-                auto q = RI_Util::Vector3_to_array3(p_kv->kvec_c[ik]);
-                if (olp_q_ss[I][{J, q}].empty())
+                for (int ik = 0; ik < nks_tot; ++ik)
                 {
-                    auto mu = index_abfs_s[ucell.iat2it[I]].count_size;
-                    auto nu = index_abfs_s[ucell.iat2it[J]].count_size;
-                    olp_q_ss[I][{J, q}] = RI::Tensor<std::complex<double>>({mu, nu});
-                }
-                if (olp_q_s[I][{J, q}].empty())
-                {
-                    auto mu = index_abfs_s[ucell.iat2it[I]].count_size;
-                    auto nu = index_abfs[ucell.iat2it[J]].count_size;
-                    olp_q_s[I][{J, q}] = RI::Tensor<std::complex<double>>({mu, nu});
-                }
-                for (int ir = 0; ir < olp_q_ss[I][{J, q}].shape[0]; ir++)
-                {
-                    for (int ic = 0; ic < olp_q_ss[I][{J, q}].shape[1]; ic++)
-                    {
-                        Parallel_Reduce::reduce_all<std::complex<double>>(olp_q_ss[I][{J, q}](ir, ic));
-                    }
-                    for (int ic = 0; ic < olp_q_s[I][{J, q}].shape[1]; ic++)
-                    {
-                        Parallel_Reduce::reduce_all<std::complex<double>>(olp_q_s[I][{J, q}](ir, ic));
-                    }
+                    const auto q = RI_Util::Vector3_to_array3(p_kv->kvec_c[ik]);
+                    RpaLriDetail::reduce_overlap(olp_q_ss.at(I).at({J, q}));
+                    RpaLriDetail::reduce_overlap(olp_q_s.at(I).at({J, q}));
                 }
             }
         }
