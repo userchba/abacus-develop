@@ -271,9 +271,7 @@ void Core<T>::solve(double* ekb, const int istep)
                 *this->refs.log << " Write LR excitation energies to " << energy_file << '\n';
             }
             const std::string amplitude_file = vfile_out(label);
-            const int amplitude_digits = 8;
-            const int amplitudes_written = LR_Util::write_value(amplitude_file, amplitude_digits, v, nst, dim);
-            if (amplitudes_written != nst * dim)
+            if (!LR_Util::write_excitation_amplitudes(amplitude_file, v, nst, dim))
             {
                 const std::string message = "Failed to write " + amplitude_file;
                 ModuleBase::WARNING_QUIT("LR::Core::solve", message);

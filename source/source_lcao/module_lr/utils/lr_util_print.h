@@ -124,6 +124,26 @@ namespace LR_Util
         ofs.close();
         return ofs ? res : -1;
     }
+    // Restart amplitudes must round-trip, including the small components that
+    // are intentionally suppressed by the human-readable write_value helper.
+    template<typename T>
+    bool write_excitation_amplitudes(const std::string& file, const T* amplitudes,
+                                     const int nstates, const int dim)
+    {
+        std::ofstream ofs(file);
+        ofs << std::scientific << std::setprecision(lr_excitation_energy_digits - 1);
+        for (int state = 0; state < nstates; ++state)
+        {
+            for (int i = 0; i < dim; ++i)
+            {
+                ofs << amplitudes[static_cast<std::size_t>(state) * dim + i] << ' ';
+            }
+            ofs << '\n';
+        }
+        ofs.close();
+        return static_cast<bool>(ofs);
+    }
+
     inline bool write_excitation_energy_file(const std::string& file, const double* energies,
                                              const int nstates)
     {

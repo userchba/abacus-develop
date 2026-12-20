@@ -26,6 +26,22 @@ TEST(LRUtilPrint, ExcitationEnergyFileRoundTripsDoublePrecision)
     EXPECT_EQ(restored, energies);
 }
 
+TEST(LRUtilPrint, RestartPreservesSmallAmplitudes)
+{
+    const std::string file = testing::TempDir() + "lr_restart_" + std::to_string(getpid()) + ".dat";
+    const std::array<double, 4> real = {std::nextafter(1.0, 2.0), -3e-12, 0.0, 1e-17};
+    std::array<double, 4> restored{};
+    ASSERT_TRUE(LR_Util::write_excitation_amplitudes(file, real.data(), 2, 2));
+    EXPECT_EQ(LR_Util::read_value(file, restored.data(), 2, 2), 4);
+    EXPECT_EQ(restored, real);
+    const std::array<std::complex<double>, 2> complex = {{{real[0], real[3]}, {real[1], real[2]}}};
+    std::array<std::complex<double>, 2> recovered{};
+    ASSERT_TRUE(LR_Util::write_excitation_amplitudes(file, complex.data(), 2, 1));
+    EXPECT_EQ(LR_Util::read_value(file, recovered.data(), 2, 1), 2);
+    EXPECT_EQ(recovered, complex);
+    EXPECT_EQ(std::remove(file.c_str()), 0);
+}
+
 TEST(LRUtilPrint, ValueIoReportsFailedStreams)
 {
     const std::string filename = testing::TempDir() + "lr_excitation_values_" + std::to_string(getpid()) + ".dat";

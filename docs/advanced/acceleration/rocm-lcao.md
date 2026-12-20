@@ -82,6 +82,29 @@ the Hessian unchanged. It requires positive curvature. Check the reported
 true residual against 1e-6 and compare the excitation forces with the
 default run. The option is inactive in force testing mode.
 
+To repeat the LR stage with the same Gamma exchange backend,
+use `esolver_type lr`, `calculation nscf`, `scf_nmax 1`, `init_wfc file binary`
+and `read_file_dir` pointing to the matching KS output. Generate those
+wavefunctions and charge densities with `out_wfc_lcao 2` and `out_chg 1 10`.
+Check the Gamma backend message and the `gdla_response` timer. The standalone
+calculation has no KS exchange update. With `cal_force 1`, the standalone
+run gives excitation-energy derivatives. Add the matching KS ground-state
+force separately for a total excited-state force. To restart from LR
+amplitudes, set `out_wfc_lr 1` in the energy run. Copy the excitation
+energy and every rank's amplitude file into the KS read directory for
+`lr_solver spectrum` with forces. Keep the same orbital ordering, spin
+channels, transition window and MPI distribution. Older files written
+with filtered small components can lose precision.
+
+For real open-shell Gamma `lr_solver dav_subspace`, set
+`ABACUS_LR_DAV_RESIDUAL=1` on every rank to check the norm of each eigenpair
+residual in Ry. The tolerance is the smaller of `lr_thr` and 1e-8. This mode
+uses up to two additional spin directions, a positive gap preconditioner
+and a fresh operator application before accepting each root. Inspect the
+reported residuals and verify root identity when comparing calculations.
+Increase `pw_diag_nmax` if the iteration limit is reached. The extra
+applications can increase the cost of an LR calculation.
+
 ### Local Gamma exchange projection with DDLA
 
 For large real Gamma LR calculations built with ROCm, GDLA and DDLA,

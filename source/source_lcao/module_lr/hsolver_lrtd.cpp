@@ -1,4 +1,7 @@
 #include "hsolver_lrtd.h"
+#include "residual_davidson.h"
+#include <cstdlib>
+#include <cstring>
 #include "hamilt_casida.h"
 #include "hamilt_ulr.h"
 #include "source_io/module_parameter/parameter.h"
@@ -48,6 +51,23 @@ namespace LR
             std::cout << std::endl;
             std::cout.precision(old_precision);
             std::cout.flags(old_flags);
+        }
+
+        template <class T>
+        int checked_davidson(const hsolver::HSOperator<T>&, T*, double*, int, int,
+                             const std::vector<double>&, int, int, double, const hsolver::diag_comm_info&)
+        {
+            throw std::invalid_argument("Residual Davidson requires real Gamma orbitals");
+        }
+
+        template <>
+        int checked_davidson<double>(const hsolver::HSOperator<double>& op, double* x, double* eig,
+                                     int roots, int up_size, const std::vector<double>& gaps, int expansion,
+                                     int maxiter, double tolerance, const hsolver::diag_comm_info& pool)
+        {
+            const int dim = gaps.size();
+            return residual_davidson(x, eig, roots, up_size, gaps, expansion, maxiter, tolerance, pool,
+                [&op, dim](const double* src, double* dst, int count) { op.hpsi(src, dst, dim, count); });
         }
 
         /// eigensolver for common Hamilt
@@ -128,9 +148,19 @@ namespace LR
                 // 3. set maxiter and the operator
                 const int maxiter = hsolver::DiagoIterAssist<T>::PW_DIAG_NMAX;
                 const LRHSOperator<T, THamilt> op(hm);
-                const int davidson_dimension = PARAM.inp.pw_diag_ndim;
+                const Input_para& input = PARAM.inp;
+                const int davidson_dimension = input.pw_diag_ndim;
 
-                if (method == "dav")
+                const char* checked = std::getenv("ABACUS_LR_DAV_RESIDUAL");
+                if (checked && std::strcmp(checked, "1") == 0 && method == "dav_subspace" && nk == 1
+                    && std::is_same<THamilt, HamiltULR<double>>::value && hermitian)
+                {
+                    const int up_size = pX[0].size();
+                    hsolver::DiagoIterAssist<T>::avg_iter += checked_davidson<T>(
+                        op, psi, eigenvalue.data(), nband, up_size, precondition, davidson_dimension,
+                        input.pw_diag_nmax, diag_ethr, comm_info);
+                }
+                else if (method == "dav")
                 {
                     // Allow 5 tries at most. If ntry > ntry_max = 5, exit diag loop.
                     const int ntry_max = 5;
@@ -154,8 +184,8 @@ namespace LR
                         diag_ethr,
                         maxiter,
                         comm_info,
-                        PARAM.inp.diag_subspace,
-                        PARAM.inp.nb2d);
+                        input.diag_subspace,
+                        input.nb2d);
                     std::vector<double> ethr_band(nband, diag_ethr);
                     hsolver::DiagoIterAssist<T>::avg_iter += static_cast<double>(
                         dav_subspace.diag(op, psi, dim, eigenvalue.data(), ethr_band, false /*scf*/));

@@ -9,6 +9,21 @@ if(ENABLE_LIBXC)
 endif()
 
 addtest(
+  TARGET MODULE_LR_residual_davidson
+  LIBS base parameter container device
+  SOURCES test_residual_davidson.cpp ../residual_davidson.cpp ${test_zeqlin_solv_main})
+if(ENABLE_MPI)
+  add_test(
+    NAME MODULE_LR_residual_davidson_mpi
+    COMMAND
+      ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+      $<TARGET_FILE:MODULE_LR_residual_davidson> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(
+    MODULE_LR_residual_davidson_mpi
+    PROPERTIES PROCESSORS 4 TIMEOUT 60 ENVIRONMENT "OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1")
+endif()
+
+addtest(
   TARGET MODULE_LR_exx_projection
   LIBS base parameter ${math_libs} container device
   SOURCES test_exx_proj.cpp ../exx_proj.cpp)
