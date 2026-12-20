@@ -1,36 +1,33 @@
-if(NOT ENABLE_LIBRI OR NOT ENABLE_LCAO)
+if(NOT ENABLE_LIBRI)
   return()
 endif()
 
-add_subdirectory(module_librpa_io)
-
-add_library(
-  rpa OBJECT
-  rpa_lri.cpp
-  rpa_lri_detail.cpp
-  rpa_lri_band_io.cpp
-  rpa_lri_coeff_v1.cpp
-  rpa_lri_bz_io.cpp
-  rpa_lri_mpi_layout.cpp
-  rpa_lri_wfc_mpi.cpp
-  rpa_lri_coulomb.cpp
-  rpa_lri_coulomb_io.cpp
-  rpa_lri_overlap.cpp
-  rpa_lri_overlap_io.cpp
-  rpa_lri_output.cpp
-  rpa_lri_bz.cpp
-  rpa_lri_sym.cpp
-  rpa_lri_coeff_io.cpp
-  rpa_lri_velocity.cpp
-  rpa_lri_basis.cpp
-  rpa_lri_eigenvector_v1.cpp
-  rpa_lri_eigenvector.cpp)
+add_library(rpa OBJECT rpa_abfs_preorthogonalization.cpp rpa_overlap.cpp
+                       rpa_overlap_solver.cpp rpa_overlap_writer.cpp)
 target_include_directories(
   rpa
   PRIVATE ${ABACUS_SOURCE_DIR} ${ABACUS_SOURCE_DIR}/source_lcao/module_ri
-          ${CMAKE_CURRENT_SOURCE_DIR}
-          ${CMAKE_CURRENT_SOURCE_DIR}/module_librpa_io)
-target_link_libraries(rpa PRIVATE ri librpa_io)
+          ${ABACUS_SOURCE_DIR}/source_lcao/module_rpa
+          ${ABACUS_SOURCE_DIR}/source_lcao/module_rpa/module_librpa_io)
+target_link_libraries(rpa PRIVATE ri)
+if(ENABLE_ELPA)
+  target_include_directories(rpa PRIVATE ${ELPA_INCLUDE_DIR})
+  target_link_libraries(rpa PRIVATE ELPA::ELPA)
+endif()
+if(ENABLE_DDLA)
+  target_link_libraries(rpa PRIVATE ddla::ddla)
+endif()
+if(USE_ROCM)
+  target_link_libraries(rpa PRIVATE hip::host)
+endif()
+if(ENABLE_RPA_ELPA_GPU)
+  # Keep HIP host headers and compiler flags local to the projection backend.
+  target_sources(rpa PRIVATE rpa_gamma_elpa.cpp)
+  target_link_libraries(rpa PRIVATE hip::host roc::hipblas ELPA::ELPA)
+endif()
+
+add_subdirectory(module_delta_st)
+add_subdirectory(module_librpa_io)
 
 if(BUILD_TESTING AND ENABLE_MPI)
   add_subdirectory(unittests)

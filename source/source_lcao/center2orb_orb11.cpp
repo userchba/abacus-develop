@@ -4,6 +4,10 @@
 //=========================================================
 
 #include "center2orb_orb11.h"
+#ifdef ABACUS_RI_HIP_BATCH
+#include "module_ri/ri_radial_batch.h"
+#endif
+#include "overlap_harmonics.h"
 
 #include "center2orb.h"
 #include "source_base/constants.h"
@@ -30,6 +34,22 @@
 #include <memory>
 #include <stdexcept>
 #include <tuple>
+#include <cstdio>
+#include <cstdlib>
+
+namespace
+{
+bool cache_harmonics()
+{
+    const char* flag = std::getenv("ABACUS_RI_ANGULAR");
+    const bool enabled = flag && std::strcmp(flag, "1") == 0;
+    if (enabled)
+    {
+        std::fprintf(stdout, "RI angular cache enabled\n");
+    }
+    return enabled;
+}
+} // namespace
 
 Center2_Orb::Orb11::Orb11(const Numerical_Orbital_Lm& nA_in,
                           const Numerical_Orbital_Lm& nB_in,
@@ -135,6 +155,17 @@ void Center2_Orb::Orb11::init_radial_table(
     const bool use_gpu,
     const Parallel_Common::SharedMemoryContext& sharing)
 {
+#ifdef ABACUS_RI_HIP_BATCH
+    if (!orbitals.empty() && RiRadial::enabled())
+    {
+        for (Orb11* pair : orbitals)
+        {
+            pair->radial_storage_.reset();
+        }
+        init_radial_batch(orbitals);
+        return;
+    }
+#endif
     ModuleBase::timer::start("Center2_Orb", "init_radial_table");
     std::size_t elements = 0;
     std::uint64_t layout = 14695981039346656037ULL;
@@ -167,6 +198,17 @@ void Center2_Orb::Orb11::init_radial_table(
     }
     const std::function<void(double*)> initialize = [&orbitals, use_gpu](double* values)
     {
+        // For private CPU tables, integrate directly into each orbital.
+        // Avoid packing the Bessel grid and allocating dense GEMM workspaces.
+        if (!use_gpu && values == nullptr)
+        {
+            for (Orb11* orbital : orbitals)
+            {
+                orbital->radial_storage_.reset();
+                orbital->init_radial_table();
+            }
+            return;
+        }
         build_radial_tables(orbitals, use_gpu, values);
     };
     const std::shared_ptr<const Parallel_Common::SharedDoubleBuffer> storage =
@@ -466,12 +508,21 @@ double Center2_Orb::Orb11::cal_overlap(const ModuleBase::Vector3<double>& RA,
     const int LA = this->nA.getL();
     const int LB = this->nB.getL();
 
-    std::vector<double> rly;
-    ModuleBase::Ylm::rl_sph_harm(LA + LB, // max LAB
-                                 delta_R.x,
-                                 delta_R.y,
-                                 delta_R.z,
-                                 rly);
+    static const bool reuse = cache_harmonics();
+    std::vector<double> local;
+    const int degree = LA + LB;
+    const std::vector<double>* harmonics = &local;
+    if (reuse)
+    {
+        static thread_local RiAngular::Harmonics cache;
+        harmonics = &cache.get(degree, delta_R.x, delta_R.y, delta_R.z, distance,
+                               ModuleBase::Ylm::rl_sph_harm);
+    }
+    else
+    {
+        ModuleBase::Ylm::rl_sph_harm(degree, delta_R.x, delta_R.y, delta_R.z, local);
+    }
+    const std::vector<double>& rly = *harmonics;
 
     double overlap = 0.0;
     const int idx1 = this->MGT.get_lm_index(LA, mA);
@@ -484,19 +535,10 @@ double Center2_Orb::Orb11::cal_overlap(const ModuleBase::Vector3<double>& RA,
     const int last_l = LA + LB;
     for (int LAB = first_l; LAB <= last_l; LAB += 2)
     {
-        const double* values = this->radial_values(LAB, rmesh, false);
-        const double distance_power = std::pow(distance, LAB);
-        const int phase = (LA - LB - LAB) / 2;
-        const double i_exp = std::pow(-1.0, phase);
-        const double Interp_Tlm = (distance > tiny2) ? ModuleBase::PolyInt::Polynomial_Interpolation(
-                                                           values,
-                                                           rmesh,
-                                                           dr_,
-                                                           distance)
-                                                     : values[0];
+        double radial = 0.0;
+        bool interpolated = false;
 
         for (int mAB = 0; mAB != 2 * LAB + 1; ++mAB)
-        // const int mAB = mA + mB;
         {
             const int idx3 = this->MGT.get_lm_index(LAB, mAB);
             const double Gaunt_real_A_B_AB = *(Gaunt_Coefficients_ptr + idx3);
@@ -510,11 +552,23 @@ double Center2_Orb::Orb11::cal_overlap(const ModuleBase::Vector3<double>& RA,
             {
                 continue;
             }
-            const double ylm_real = (distance > tiny2) ? ylm_solid / distance_power : ylm_solid;
-
-            overlap +=
-                //			pow(2*PI,1.5)
-                i_exp * Gaunt_real_A_B_AB * Interp_Tlm * ylm_real;
+            // The cache has already divided each solid harmonic by R^l.
+            double ylm_real = ylm_solid;
+            if (!reuse && distance > tiny2)
+            {
+                ylm_real /= std::pow(distance, LAB);
+            }
+            if (!interpolated)
+            {
+                const double phase = ((LA - LB - LAB) / 2) % 2 == 0 ? 1.0 : -1.0;
+                const double* values = this->radial_values(LAB, rmesh, false);
+                const double value = distance > tiny2
+                    ? ModuleBase::PolyInt::Polynomial_Interpolation(values, rmesh, dr_, distance)
+                    : values[0];
+                radial = phase * value;
+                interpolated = true;
+            }
+            overlap += Gaunt_real_A_B_AB * radial * ylm_real;
         }
     }
 

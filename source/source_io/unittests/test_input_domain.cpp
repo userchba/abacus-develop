@@ -110,6 +110,7 @@ TEST(InputDomain, SharedConditionsAndDependencyDiagnostics)
     }
     ModuleIO::InputDomain domain;
     domain.add_requirement("noncolin==true", "nspin==4");
+    EXPECT_TRUE(domain.choice_default_inputs().empty());
     EXPECT_TRUE(domain.choice_defaults(values).empty());
     const auto error = domain.validate_requirements("nspin", values);
     EXPECT_NE(error.find("noncolin=true"), std::string::npos);
@@ -154,6 +155,8 @@ TEST(InputDomain, ChoiceRequirementsDeriveOnlyFixedEqualities)
         {"mode", ModuleIO::InputValue(std::string("fixed"))},
         {"count", ModuleIO::InputValue(0)}, {"enabled", ModuleIO::InputValue(false)},
         {"weight", ModuleIO::InputValue(0.0)}};
+    const std::set<std::string> inputs = {"mode", "count", "enabled", "weight"};
+    EXPECT_EQ(inputs, item.domain.choice_default_inputs());
     const std::vector<ModuleIO::AvailabilityCondition> defaults = item.domain.choice_defaults(values);
     ASSERT_EQ(defaults.size(), 2);
     EXPECT_EQ(defaults[0].to_string(), "count==2");

@@ -50,6 +50,19 @@ public:
         const double &kmesh_times,
         std::shared_ptr<ORB_gaunt_table> MGT,
         const bool &init_C,
+        const ModuleBase::Element_Basis_Index::IndexPermutation& abfs_old_to_new);
+    void set_abfs_index(const std::vector<std::vector<std::vector<Numerical_Orbital_Lm>>>& abfs_in,
+                        const ModuleBase::Element_Basis_Index::IndexPermutation& abfs_old_to_new);
+    double get_V_Rcut(int it0, int it1) { return this->cal_V_Rcut(it0, it1); }
+    void set_orbitals(
+        const UnitCell &ucell,
+        const LCAO_Orbitals &orb,
+        const std::vector<std::vector<std::vector<Numerical_Orbital_Lm>>> &lcaos_in,
+        const std::vector<std::vector<std::vector<Numerical_Orbital_Lm>>> &abfs_in,
+        const std::vector<std::vector<std::vector<Numerical_Orbital_Lm>>> &abfs_ccp_in,
+        const double &kmesh_times,
+        std::shared_ptr<ORB_gaunt_table> MGT,
+        const bool &init_C,
         const bool use_gpu);
     void set_orbitals(
         const UnitCell &ucell,

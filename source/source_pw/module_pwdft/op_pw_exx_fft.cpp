@@ -179,7 +179,7 @@ const int *OperatorEXXPW<T, Device>::active_map_wfc(const ModulePW::PW_Basis_K &
 {
     const int *map = !exx_sg_ok && device_ == ct::DeviceType::GpuDevice
                          ? basis.ig2ixyz_k
-                         : (&basis == wfcpw ? target_map_ : source_map_).data<int>();
+                         : (&basis == wfcpw ? target_map_ : source_map_).template data<int>();
     return map + static_cast<std::size_t>(ik) * basis.npwk_max;
 }
 

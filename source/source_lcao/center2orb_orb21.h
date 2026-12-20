@@ -28,6 +28,7 @@ class Center2_Orb::Orb21
 
     void init_radial_table();
     /// Selective calls retain previously populated entries for the same orbitals.
+
     void init_radial_table(const std::set<size_t>& radials); // unit: Bohr/MOT.dr
 
     static void init_radial_table(const std::vector<Orb21 *> &orbitals, const bool use_gpu);

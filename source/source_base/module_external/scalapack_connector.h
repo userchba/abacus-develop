@@ -107,7 +107,14 @@ extern "C"
 //	void pztrmm_(char *side , char *uplo , char *transa , char *diag , int *m , int *n ,
 //		double *alpha , double _Complex *a , int *ia , int *ja , int *desca ,
 //		double _Complex *b , int *ib , int *jb , int *descb );
-    void pztrmm_(char *side , char *uplo , char *transa , char *diag , int *m , int *n ,
+	void pzherk_(const char* uplo, const char* trans,
+		const int* n, const int* k,
+		const double* alpha,
+		const std::complex<double>* a, const int* ia, const int* ja, const int* desca,
+		const double* beta,
+		std::complex<double>* c, const int* ic, const int* jc, const int* descc);
+
+	    void pztrmm_(char *side , char *uplo , char *transa , char *diag , int *m , int *n ,
         std::complex<double> *alpha , std::complex<double> *a , int *ia , int *ja , int *desca ,
         std::complex<double> *b , int *ib , int *jb , int *descb );
     void pzhemm_(const char* side, const char* uplo, const int* m, const int* n,
@@ -579,6 +586,25 @@ public:
         pztrmm_(&side, &uplo, &trans, &diag, &m, &n, &alpha, a, &isrc, &isrc, desc, b, &isrc, &isrc, desc);
     }
 
+    static inline
+
+	void herk(const char uplo,
+		const char trans,
+		const int n,
+		const int k,
+		const double alpha,
+		const std::complex<double>* a,
+		const int ia,
+		const int ja,
+		const int* desca,
+		const double beta,
+		std::complex<double>* c,
+		const int ic,
+		const int jc,
+		const int* descc)
+	{
+		pzherk_(&uplo, &trans, &n, &k, &alpha, a, &ia, &ja, desca, &beta, c, &ic, &jc, descc);
+	}
     static inline
     void hemm(char side, char uplo, int m, int n, double alpha,
               const double* a, const int* desca, const double* b, const int* descb,

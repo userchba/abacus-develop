@@ -93,6 +93,7 @@ void check_little_group_restoration(const int nspin)
     kv.kstars = {{{0, {0.25, 0.0, 0.0}}, {2, {0.0, 0.25, 0.0}}}};
     std::vector<std::vector<Complex>> inputs;
     std::vector<std::vector<Complex>> expected;
+    std::vector<std::vector<Complex>> expected_tr;
     for (int spin = 0; spin < channels; ++spin)
     {
         std::vector<Complex> density(n * n);
@@ -109,7 +110,21 @@ void check_little_group_restoration(const int nspin)
         }
         inputs.push_back(local(density));
         expected.push_back(local(projected));
-        expected.push_back(local(rotate_reference(projected, representative, n)));
+        const std::vector<Complex> spatial = rotate_reference(projected, representative, n);
+        expected.push_back(local(spatial));
+        // For Theta*g, first rotate the spatial density including the complex
+        // Bloch phases. Then apply conjugation and, for spinors, sigma_y.
+        std::vector<Complex> reversed(n * n);
+        for (int j = 0; j < n; ++j)
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                const int flip = nspin == 4 ? 1 : 0;
+                const double phase = flip && (i % 2 != j % 2) ? -1.0 : 1.0;
+                reversed[i + j * n] = phase * std::conj(spatial[(i ^ flip) + n * (j ^ flip)]);
+            }
+        }
+        expected_tr.push_back(local(reversed));
     }
     const auto restored = rotation.restore_dm(kv, inputs, pv);
     ASSERT_EQ(restored.size(), expected.size());
@@ -128,6 +143,19 @@ void check_little_group_restoration(const int nspin)
         for (size_t i = 0; i < expected[k].size(); ++i)
         {
             EXPECT_NEAR(std::abs(changed_representative[k][i] - restored[k][i]), 0.0, 1e-12);
+        }
+    }
+    // In a grey group, index nsym + 2 denotes time reversal following operation 2.
+    kv.kstars = {{{0, {0.25, 0.0, 0.0}}, {6, {0.0, -0.25, 0.0}}}};
+    const std::vector<std::vector<Complex>> anti = rotation.restore_dm(kv, inputs, pv);
+    ASSERT_EQ(anti.size(), expected.size());
+    for (int spin = 0; spin < channels; ++spin)
+    {
+        const std::vector<Complex>& block = anti[2 * spin + 1];
+        ASSERT_EQ(block.size(), expected_tr[spin].size());
+        for (std::size_t i = 0; i < block.size(); ++i)
+        {
+            EXPECT_NEAR(std::abs(block[i] - expected_tr[spin][i]), 0.0, 1e-12);
         }
     }
 }
@@ -277,7 +305,12 @@ TEST(SymmetryDensityRestoration, RebuildAfterCellSymmetryAnalysis)
                  cell.nat, cell.iat2it, cell.iat2ia, pv, 1);
     EXPECT_EQ(reused.get_irred_sector(), fresh.get_irred_sector());
     EXPECT_EQ(reused.rotations(), fresh.rotations());
-    EXPECT_NE(old_rotations, fresh.rotations());
+    // Some block-cyclic panels contain no entry with a changed lattice phase.
+    // The global matrix must change, and every local panel must match a rebuild.
+    const int local_changed = old_rotations != fresh.rotations();
+    int changed = 0;
+    MPI_Allreduce(&local_changed, &changed, 1, MPI_INT, MPI_MAX, pv.comm());
+    EXPECT_EQ(changed, 1);
     for (int atom = 0; atom < cell.nat; ++atom)
     {
         for (int operation = 0; operation < cell.symm.nrotk; ++operation)

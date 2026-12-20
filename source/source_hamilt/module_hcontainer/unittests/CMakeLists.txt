@@ -78,3 +78,9 @@ if(ENABLE_LCAO)
             ../../../source_basis/module_ao/parallel_orbitals.cpp)
 
 endif()
+
+if(USE_ROCM AND ENABLE_LCAO)
+  add_executable(test_density_fold_hip test_density_fold_hip.cpp)
+  target_link_libraries(test_density_fold_hip PRIVATE device_rocm hip::host)
+  add_test(NAME MODULE_LCAO_density_fold_hip COMMAND test_density_fold_hip)
+endif()

@@ -39,7 +39,11 @@ set(_abacus_feature_definitions
     $<$<BOOL:${WIN32}>:NOMINMAX>
     $<$<BOOL:${WIN32}>:_CRT_SECURE_NO_WARNINGS>
     $<$<BOOL:${ENABLE_LCAO}>:__LCAO>
-    $<$<BOOL:${ENABLE_ELPA}>:__ELPA>
+  $<$<BOOL:${ENABLE_DDLA}>:__DDLA>
+  $<$<BOOL:${ENABLE_GDLA}>:__GDLA>
+  $<$<BOOL:${ENABLE_ELPA}>:__ELPA>
+  $<$<BOOL:${ENABLE_RPA_ELPA_GPU}>:__RPA_ELPA_GPU>
+
     $<$<BOOL:${ENABLE_FFT_TWO_CENTER}>:__FFT_TWO_CENTER>
     $<$<BOOL:${ENABLE_PEXSI}>:__PEXSI>
     $<$<BOOL:${DEBUG_INFO}>:__DEBUG>
@@ -291,6 +295,8 @@ endif()
 
 set(_abacus_feature_libs
     $<$<BOOL:${ENABLE_JSON}>:nlohmann_json::nlohmann_json>
+  $<$<BOOL:${ENABLE_DDLA}>:ddla::ddla>
+  $<$<BOOL:${ENABLE_GDLA}>:gdla::gdla>
     $<$<BOOL:${ENABLE_ELPA}>:ELPA::ELPA>
     $<$<BOOL:${ENABLE_PEXSI}>:PEXSI::PEXSI>
     $<$<BOOL:${ENABLE_CNPY}>:cnpy>
@@ -384,10 +390,13 @@ if(USE_ROCM)
     APPEND
     _abacus_feature_libs
     hip::host
-    hip::device
+
     hip::hipfft
     roc::hipblas
     roc::hipsolver)
+  if(ENABLE_ROCSOLVER_K_BATCH)
+    list(APPEND _abacus_feature_libs roc::rocsolver roc::rocblas)
+  endif()
   list(APPEND _abacus_feature_include_dirs ${ROCM_PATH}/include)
 endif()
 
@@ -414,6 +423,7 @@ foreach(
         LibRI::LibRI
         ddla::ddla
         cereal::cereal
+        ddla::ddla gdla::gdla roc::rocsolver roc::rocblas
         ELPA::ELPA
         Libxc::xc
         dftd4::dftd4
@@ -428,7 +438,7 @@ foreach(
         cusolverMp::cusolverMp
         cublasMp::cublasMp
         hip::host
-        hip::device
+
         hip::hipfft
         roc::hipblas
         roc::hipsolver)
@@ -583,6 +593,21 @@ set_target_properties(${ABACUS_BIN_NAME} PROPERTIES RUNTIME_OUTPUT_DIRECTORY
                                                     "${PROJECT_BINARY_DIR}")
 set(ABACUS_BIN_PATH ${PROJECT_BINARY_DIR}/${ABACUS_BIN_NAME})
 
+# Avoid resolving thousands of weak C++ exports on every macOS MPI launch.
+# Keep library targets, plugin builds and executables that export symbols intact.
+if(APPLE AND CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang"
+   AND NOT ENABLE_PLUMED AND NOT ENABLE_MLALGO)
+  get_target_property(_abacus_exports ${ABACUS_BIN_NAME} ENABLE_EXPORTS)
+  if(NOT _abacus_exports)
+    include(CheckLinkerFlag)
+    check_linker_flag(CXX "LINKER:-no_exported_symbols" ABACUS_HAS_NO_EXPORTED_SYMBOLS)
+    if(ABACUS_HAS_NO_EXPORTED_SYMBOLS)
+      target_link_options(${ABACUS_BIN_NAME} PRIVATE
+                          "$<$<CONFIG:Release>:LINKER:-no_exported_symbols>")
+    endif()
+  endif()
+endif()
+
 if(USE_CUDA)
   set_property(TARGET ${ABACUS_BIN_NAME} PROPERTY CUDA_ARCHITECTURES
                                                   ${CMAKE_CUDA_ARCHITECTURES})
@@ -722,10 +747,17 @@ if(USE_CUDA)
 endif()
 
 if(USE_ROCM)
-  hip_add_library(
-    device_rocm
-    STATIC
+  if(ENABLE_LCAO)
+    list(APPEND rocm_lcao_sources source_hamilt/module_gint/kernel/gint_hip.hip.cu
+                                  source_hamilt/module_hcontainer/kernel/fold_hip.hip.cu)
+  endif()
+  hip_add_library(device_rocm STATIC
+    ${rocm_lcao_sources}
+    source_pw/module_pwdft/kernels/cuda/cal_density_real_op.cu
+    source_pw/module_pwdft/kernels/cuda/mul_potential_op.cu
+    source_pw/module_pwdft/kernels/cuda/vec_mul_vec_complex.cu
     source_pw/module_pwdft/kernels/cuda/exx_cal_energy_op.cu
+    source_pw/module_pwdft/kernels/cuda/exx_batch_op.cu
     source_pw/module_pwdft/kernels/rocm/projector_gradient_op.hip.cu
     source_pw/module_pwdft/kernels/rocm/nonlocal_op.hip.cu
     source_pw/module_rt/kernels/rocm/ion_pi_op.hip.cu
@@ -749,7 +781,7 @@ if(USE_ROCM)
     source_base/kernels/rocm/math_kernel_op.hip.cu
     source_base/kernels/rocm/math_kernel_op_vec.hip.cu
     source_base/kernels/rocm/math_ylm_op.hip.cu
-    source_hamilt/module_xc/kernels/rocm/xc_functional_op.hip.cu)
+    source_hamilt/module_xc/kernels/rocm/xc_functional_op.hip.cu HIPCC_OPTIONS -fno-gpu-rdc --std=c++${CMAKE_CXX_STANDARD})
 endif()
 
 if(USE_DSP)
@@ -757,11 +789,14 @@ if(USE_DSP)
 endif()
 
 add_library(device OBJECT ${device_srcs})
+if(ENABLE_OPENMP)
+ target_link_libraries(device INTERFACE OpenMP::OpenMP_CXX)
+endif()
 
 if(USE_CUDA)
   target_link_libraries(device PRIVATE cusolver cublas cufft)
 elseif(USE_ROCM)
-  target_link_libraries(device PRIVATE device_rocm hip::host hip::device
+  target_link_libraries(device PRIVATE device_rocm hip::host
                                        hip::hipfft roc::hipblas roc::hipsolver)
 endif()
 
@@ -852,7 +887,10 @@ endif()
 if(ENABLE_LIBRI)
   target_link_libraries(${ABACUS_BIN_NAME} PRIVATE ri module_exx_symmetry)
   if(ENABLE_LCAO)
-    target_link_libraries(${ABACUS_BIN_NAME} PRIVATE rpa librpa_io)
+    target_link_libraries(${ABACUS_BIN_NAME} PRIVATE rpa delta_st librpa_io)
+ if(ENABLE_GREENX_MINIMAX)
+ target_link_libraries(${ABACUS_BIN_NAME} PRIVATE GreenX::MiniMax)
+ endif()
   endif()
 endif()
 if(ENABLE_JSON)

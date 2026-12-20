@@ -109,6 +109,7 @@ void Exx_LRI_Interface<T, Tdata>::cal_exx_elec(const std::vector<std::map<TA, st
         { throw std::runtime_error("Exx init unfinished when "+std::string(__FILE__)+" line "+std::to_string(__LINE__)); }
 
     this->exx_ptr->cal_exx_elec(Ds, ucell, pv, p_symrot);
+    ++this->hexx_version_;
     this->flag_finish.elec = true;
 }
 
@@ -230,7 +231,7 @@ Exx_LRI_Interface<T, Tdata>::prepare_exx_density(
         }
     }
     std::vector<std::map<TA, std::map<TAC, RI::Tensor<Tdata>>>> density = RI_2D_Comm::split_m2D_ktoR<Tdata>(
-        ucell, *this->exx_ptr->p_kv, matrices, pv.para_2d(), nspin, this->exx_spacegroup_symmetry);
+        ucell, *this->exx_ptr->p_kv, matrices, pv.para_2d(), nspin, this->exx_spacegroup_symmetry, this->exx_ptr->get_info_ri().exx_k2r_fft);
     if (source_A == nullptr)
     {
         if (this->exx_ptr->get_info_ri().unfold_hybrid_images)
@@ -297,6 +298,8 @@ void Exx_LRI_Interface<T, Tdata>::exx_beforescf(
     const bool use_gpu)
 {
     ModuleBase::TITLE("Exx_LRI_Interface","exx_beforescf");
+    this->inner_loose_ = false;
+    this->inner_tight_ = false;
 #ifdef __MPI
     if (this->info_global.cal_exx)
     {
@@ -309,7 +312,7 @@ void Exx_LRI_Interface<T, Tdata>::exx_beforescf(
             || (istep > 0)
             || (PARAM.inp.init_wfc == "file"))
         {
-            XC_Functional::set_xc_type(ucell.atoms[0].ncpp.xc_func);
+            XC_Functional::set_xc_type(XC_Functional::resolve_runtime_xc_type(ucell));
         }
         else
         {
@@ -558,7 +561,7 @@ bool Exx_LRI_Interface<T, Tdata>::exx_after_converge(
         else
         {
             // update exx and redo scf
-            XC_Functional::set_xc_type(ucell.atoms[0].ncpp.xc_func);
+            XC_Functional::set_xc_type(XC_Functional::resolve_runtime_xc_type(ucell));
             iter = 0;
             std::cout << " Entering 2nd SCF, where EXX is updated" << std::endl;
             this->two_level_step++;
@@ -575,6 +578,13 @@ bool Exx_LRI_Interface<T, Tdata>::exx_after_converge(
             || (iter == 1 && this->two_level_step != 0) // density convergence of outer loop
             || (ediff < scf_ene_thr && this->two_level_step != 0))   //energy convergence of outer loop
         {
+            if (this->inner_loose_)
+            {
+                // this inner SCF stopped above scf_thr: continue it to scf_thr with the same Hexx
+                this->inner_tight_ = true;
+                std::cout << " EXX outer loop converged, finishing the inner SCF at scf_thr" << std::endl;
+                return false;
+            }
             restart_reset();
             return true;
         }
@@ -583,7 +593,7 @@ bool Exx_LRI_Interface<T, Tdata>::exx_after_converge(
             this->etot_last_outer_loop = etot;
             // update exx and redo scf
             if (this->two_level_step == 0)
-                { XC_Functional::set_xc_type(ucell.atoms[0].ncpp.xc_func); }
+                { XC_Functional::set_xc_type(XC_Functional::resolve_runtime_xc_type(ucell)); }
 
             std::cout << " Updating EXX " << std::flush;
             timeval t_start;       gettimeofday(&t_start, nullptr);
@@ -617,6 +627,30 @@ bool Exx_LRI_Interface<T, Tdata>::exx_after_converge(
     }   // if(this->info_global.separate_loop)
     restart_reset();
     return true;
+}
+
+template<typename T, typename Tdata>
+double Exx_LRI_Interface<T, Tdata>::inner_scf_thr(const int iter, const double drho, const double scf_thr)
+{
+    this->inner_loose_ = false;
+    if (!this->info_global.cal_exx || !this->info_global.separate_loop
+        || this->inner_ratio_ <= 0.0 || this->inner_tight_)
+        { return scf_thr; }
+    if (iter == 1)
+    {
+        this->inner_drho1_ = drho;
+#ifdef __MPI
+        // every rank must take the same branch in exx_after_converge
+        Parallel_Common::bcast_double(this->inner_drho1_);
+#endif
+    }
+    const double thr = this->inner_ratio_ * this->inner_drho1_;
+    if (thr <= scf_thr)
+        { return scf_thr; }
+    if (iter == 1)
+        { std::cout << FmtCore::format(" inner SCF threshold of this outer step: %.3e\n", thr); }
+    this->inner_loose_ = true;
+    return thr;
 }
 
 template class Exx_LRI_Interface<double, double>;

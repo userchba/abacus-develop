@@ -69,6 +69,12 @@ if(ENABLE_LCAO)
 
   add_library(hamilt_lcao OBJECT ${objects})
 
+  # Standalone orbital tests also compile this source without the RI objects.
+  if(USE_ROCM AND ENABLE_LIBRI)
+    set_property(SOURCE center2orb_orb11.cpp APPEND PROPERTY
+                 COMPILE_DEFINITIONS ABACUS_RI_HIP_BATCH)
+  endif()
+
   if(ENABLE_COVERAGE)
     add_coverage(hamilt_lcao)
   endif()

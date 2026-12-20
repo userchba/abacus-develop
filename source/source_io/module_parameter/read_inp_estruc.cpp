@@ -1,4 +1,10 @@
 #include "source_base/global_function.h"
+#ifdef __ELPA
+#include <elpa/elpa_version.h>
+#if ELPA_API_VERSION >= 20221101
+#include <elpa/elpa_configured_options.h>
+#endif
+#endif
 #include "source_base/tool_quit.h"
 #include "read_input.h"
 #include "read_input_tool.h"
@@ -39,10 +45,10 @@ void ReadInput::item_elec_stru()
     {
         Input_Item item("ks_solver");
         item.domain.set_choices(
-            {"cg", "dav", "bpcg", "dav_subspace", "ppcg", "lobpcg", "genelpa", "elpa", "lapack", "scalapack_gvx",
+            {"cg", "dav", "bpcg", "dav_subspace", "ppcg", "lobpcg", "ddla", "genelpa", "elpa", "lapack", "scalapack_gvx",
                 "cusolver", "cusolvermp", "pexsi"});
         item.domain.add_requirement("basis_type==pw", "ks_solver in [cg, dav, bpcg, dav_subspace, ppcg, lobpcg]");
-        item.domain.add_requirement("basis_type==lcao", "ks_solver in [genelpa, elpa, lapack, scalapack_gvx, cusolver, cusolvermp, pexsi]");
+        item.domain.add_requirement("basis_type==lcao", "ks_solver in [ddla, genelpa, elpa, lapack, scalapack_gvx, cusolver, cusolvermp, pexsi]");
         item.domain.add_requirement("ks_solver==ppcg", "esolver_type!=sdft");
 #ifndef __CUDA
         item.domain.add_requirement("ks_solver==ppcg", "device==cpu");
@@ -71,7 +77,8 @@ For numerical atomic orbitals basis,
 * scalapack_gvx: Use Scalapack to diagonalize the Hamiltonian.
 * cusolver: Use CUSOLVER to diagonalize the Hamiltonian, at least one GPU is needed.
 * cusolvermp: Use CUSOLVER to diagonalize the Hamiltonian, supporting multi-GPU devices. Note that you should set the number of MPI processes equal to the number of GPUs.
-* elpa: The ELPA solver supports both CPU and GPU. By setting the `device` to GPU, you can launch the ELPA solver with GPU acceleration (provided that you have installed a GPU-supported version of ELPA, which requires you to manually compile and install ELPA, and the ABACUS should be compiled with -DENABLE_ELPA=ON and -DUSE_CUDA=ON). The ELPA solver also supports multi-GPU acceleration.
+* ddla: Optional LibDDLA eigensolver for MPI LCAO with kpar=1. Requires ENABLE_DDLA and a matching CPU or GPU backend.
+* elpa: The ELPA solver supports both CPU and GPU. By setting the `device` to GPU, you can launch the ELPA solver with GPU acceleration (provided that you have installed a GPU-supported version of ELPA, which requires you to manually compile and install ELPA, and the ABACUS should be compiled with -DENABLE_ELPA=ON and either -DUSE_CUDA=ON or -DUSE_ROCM=ON with AMD ELPA API >= 20241103). The ELPA solver also supports multi-GPU acceleration.
 
 If you set ks_solver=`genelpa` for basis_type=`pw`, the program will stop with an error message:
 
@@ -150,6 +157,12 @@ Then the user has to correct the input file and restart the calculation.)";
                 }
                 else if (ks_solver == "elpa")
                 {
+#if defined(__ROCM) && (!ELPA_WITH_AMD_GPU_VERSION || ELPA_WITH_NVIDIA_GPU_VERSION || ELPA_API_VERSION < 20241103)
+                    if (para.inp.device == "gpu")
+                    {
+                        ModuleBase::WARNING_QUIT("ReadInput", "ROCm requires AMD ELPA API >= 20241103 for GPU solves");
+                    }
+#endif
 #ifndef __ELPA
                     ModuleBase::WARNING_QUIT("Input",
                                              "Can not use elpa if abacus is not compiled with "
@@ -184,6 +197,16 @@ Then the user has to correct the input file and restart the calculation.)";
                     " Please rebuild ABACUS with cusolvermp support or change the ks_solver.";
                     ModuleBase::WARNING_QUIT("ReadInput", warningstr);
 #endif
+                    }
+                }
+                else if (ks_solver == "ddla")
+                {
+#ifndef __DDLA
+                    ModuleBase::WARNING_QUIT("ReadInput", "ks_solver ddla requires ENABLE_DDLA=ON");
+#endif
+                    if (para.globalv.kpar_lcao != 1)
+                    {
+                        ModuleBase::WARNING_QUIT("ReadInput", "ks_solver ddla requires kpar=1");
                     }
                 }
                 else if (ks_solver == "pexsi")

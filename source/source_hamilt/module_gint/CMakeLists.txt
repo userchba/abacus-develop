@@ -49,10 +49,14 @@ if(ENABLE_LCAO)
       kernel/dgemm_vbatch.cu)
   endif()
 
+  if(USE_ROCM)
+    list(APPEND objects gint_hip.cpp)
+  endif()
   add_library(gint OBJECT ${objects})
 
   if(BUILD_TESTING)
     add_subdirectory(test)
+    add_subdirectory(unittests)
   endif()
 
   if(ENABLE_COVERAGE)

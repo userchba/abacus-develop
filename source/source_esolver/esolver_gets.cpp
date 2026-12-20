@@ -10,6 +10,7 @@
 #include "source_estate/param_update.h"
 #include "source_lcao/module_op/angmom_op_mat.h"
 #include "source_io/module_hs/hsr_legacy.h"
+#include "source_io/module_hs/hsr_writer.h"
 #include "source_lcao/module_op/mom_op_mat.h"
 #include "source_lcao/module_op/pos_op_mat.h"
 #include "source_io/module_output/print_info.h"
@@ -155,7 +156,11 @@ void ESolver_GetS::runner(BaseCell &basecell, const int istep)
 
     hamilt::Hamilt<std::complex<double>>* hamilt_ptr = static_cast<hamilt::Hamilt<std::complex<double>> *>(this->p_hamilt);
     const bool binary = false;
-    const double sparse_threshold = 1e-10;
+    const double sparse_threshold = ModuleIO::resolve_csr_sparse_threshold(
+        this->inp_->out_mat_sparse_threshold,
+        this->inp_->rpa,
+        this->inp_->out_hsr[1],
+        this->inp_->out_mat_r[1]);
     const int precision = 16;
     ModuleIO::output_SR(
         ucell, pv, gd, hamilt_ptr, binary, sparse_threshold, precision, global_matrix_dir, this->inp_->calculation,
@@ -164,6 +169,7 @@ void ESolver_GetS::runner(BaseCell &basecell, const int istep)
     if (this->inp_->out_mat_r[0])
     {
         Position_op r_matrix;
+        r_matrix.sparse_threshold = sparse_threshold;
         const bool cal_force = this->inp_->cal_force;
         const int nlocal = PARAM.globalv.nlocal;
         r_matrix.init(ucell, pv.para_2d(), orb_, cal_force, nlocal);

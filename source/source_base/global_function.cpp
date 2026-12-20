@@ -17,6 +17,9 @@
 #include <iostream>
 #include <string>
 #include <cerrno>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
 #include "source_base/fs_compat.h"
 
 namespace ModuleBase
@@ -240,6 +243,20 @@ void OUT_TIME(const std::string &name, time_t &start, time_t &end)
 
 size_t MemAvailable()
 {
+#ifdef __APPLE__
+    // Report free and reclaimable pages in KiB, as the Linux path does.
+    vm_statistics64_data_t memory{};
+    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+    const mach_port_t host = mach_host_self();
+    const kern_return_t result = host_statistics64(
+        host, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&memory), &count);
+    mach_port_deallocate(mach_task_self(), host);
+    if (result != KERN_SUCCESS)
+    {
+        throw std::runtime_error("host_statistics64 failed");
+    }
+    return (static_cast<size_t>(memory.free_count) + memory.inactive_count) * (vm_page_size / 1024);
+#else
     size_t mem_sum = 0;
     int i = 0;
     std::ifstream ifs("/proc/meminfo");
@@ -257,6 +274,7 @@ size_t MemAvailable()
         if (i == 3) return mem_sum;
     }
     throw std::runtime_error("read /proc/meminfo error in " + TO_STRING(__FILE__) + " line " + TO_STRING(__LINE__));
+#endif
 }
 
 } // namespace GlobalFunc

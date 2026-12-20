@@ -10,6 +10,7 @@ if(ENABLE_LIBRI)
     matrix_orbs11.cpp
     matrix_orbs21.cpp
     matrix_orbs22.cpp
+    exx_k2r.cpp mix_matrix.cpp direct_2d_coulomb.cpp abfs_construct_otf_2clri.cpp
     ri_2d_comm.cpp
     mix_dmk_2d.cpp
     hybrid_gauge_phase.cpp
@@ -36,6 +37,15 @@ if(ENABLE_LIBRI)
       ri_util.cpp)
   endif()
   add_library(ri OBJECT ${objects})
+
+  if(USE_ROCM AND ENABLE_LCAO)
+    target_sources(ri PRIVATE ri_radial_batch.cpp)
+  endif()
+
+  if(ENABLE_GDLA)
+    target_sources(ri PRIVATE gdla_exchange.cpp)
+    target_link_libraries(ri PRIVATE gdla::gdla)
+  endif()
 
   if(BUILD_TESTING)
     if(ENABLE_MPI)

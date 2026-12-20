@@ -28,6 +28,9 @@ class Center2_Orb::Orb11
           const ORB_gaunt_table& MGT_in);
 
     void init_radial_table();
+#ifdef __ROCM
+    static void init_radial_batch(const std::vector<Orb11*>& pairs);
+#endif
     void init_radial_table(const std::set<size_t>& radials); // unit: Bohr/MOT.dr
 
     /// Build full tables in bounded batches, using the same Simpson quadrature.

@@ -39,6 +39,7 @@ option(ENABLE_MPI "Enable MPI" ON)
 option(ENABLE_OPENMP "Enable OpenMP" ON)
 
 option(USE_CUDA "Enable CUDA" OFF)
+option(ENABLE_ROCSOLVER_K_BATCH "Enable experimental rocSOLVER batched complex LCAO eigensolves" OFF)
 option(USE_ROCM "Enable ROCm" OFF)
 option(USE_DSP "Enable DSP" OFF)
 option(USE_CUDA_ON_DCU "Enable CUDA on DCU" OFF)
@@ -71,6 +72,7 @@ option(ENABLE_NATIVE_OPTIMIZATION
        "Enable compilation optimization for the native machine's CPU type" OFF)
 
 # Options requiring MPI and LCAO
+option(ENABLE_RPA_ELPA_GPU "AMD ELPA for LibRPA Gamma projections" OFF)
 cmake_dependent_option(ENABLE_ELPA "Enable ELPA eigensolver" ON "ENABLE_MPI"
                        OFF)
 cmake_dependent_option(ENABLE_LIBRI "Enable LibRI for hybrid functional" OFF
@@ -78,6 +80,12 @@ cmake_dependent_option(ENABLE_LIBRI "Enable LibRI for hybrid functional" OFF
 cmake_dependent_option(
   ENABLE_LIBRI_GPU "Enable experimental LibRI CUDA contractions through DDLA"
   OFF "ENABLE_LIBRI;USE_CUDA" OFF)
+cmake_dependent_option(ENABLE_GREENX_MINIMAX
+                       "Enable the external GreenX minimax API for Delta-Sternheimer"
+                       OFF "ENABLE_LCAO;ENABLE_MPI;ENABLE_LIBRI" OFF)
+set(GREENX_DIR "" CACHE PATH "GreenX installation prefix or CMake package directory")
+cmake_dependent_option(ENABLE_DDLA "LibDDLA LCAO eigensolver" OFF "ENABLE_MPI;ENABLE_LCAO" OFF)
+cmake_dependent_option(ENABLE_GDLA "LibGDLA periodic HSE exchange" OFF "ENABLE_LIBRI;ENABLE_LCAO;ENABLE_MPI" OFF)
 cmake_dependent_option(ENABLE_PEXSI "Enable PEXSI for LCAO" OFF
                        "ENABLE_LCAO;ENABLE_MPI" OFF)
 cmake_dependent_option(ENABLE_MLALGO "Enable the machine learning algorithms"
@@ -281,6 +289,10 @@ if(CMAKE_CXX_COMPILER_ID MATCHES Intel)
   set(ENABLE_ABACUS_LIBM OFF)
 endif()
 
+if(ENABLE_RPA_ELPA_GPU AND (NOT ENABLE_MPI OR NOT ENABLE_ELPA OR NOT ENABLE_LIBRI OR NOT ENABLE_LCAO))
+  message(FATAL_ERROR "ENABLE_RPA_ELPA_GPU requires MPI, ELPA, LibRI and LCAO")
+endif()
+
 if(ENABLE_ELPA)
   find_package(ELPA REQUIRED)
 endif()
@@ -464,7 +476,11 @@ endif()
 # Warning: CMake add support to HIP in version 3.21. This is rather a new
 # version. Use cmake with AMD-ROCm:
 # https://rocmdocs.amd.com/en/latest/Installation_Guide/Using-CMake-with-AMD-ROCm.html
+if(ENABLE_ROCSOLVER_K_BATCH AND NOT (USE_ROCM AND ENABLE_MPI AND ENABLE_ELPA AND ENABLE_LCAO))
+  message(FATAL_ERROR "ENABLE_ROCSOLVER_K_BATCH needs ROCm, MPI, ELPA and LCAO")
+endif()
 if(USE_ROCM)
+  set_if_higher(CMAKE_CXX_STANDARD 14)
   message(
     DEPRECATION
       "Option USE_ROCM is deprecated and will be ignored in a future release. ")
@@ -485,13 +501,19 @@ if(USE_ROCM)
     endif()
   endif()
   set(CMAKE_MODULE_PATH "${HIP_PATH}/cmake" ${CMAKE_MODULE_PATH})
-  set(HIP_HIPCC_FLAGS -fno-gpu-rdc; --std=c++14) # --amdgpu-target=gfx906
+
 
   # find_package(ROCM REQUIRED)
   find_package(HIP REQUIRED)
   find_package(hipfft REQUIRED)
   find_package(hipblas REQUIRED)
   find_package(hipsolver REQUIRED)
+  if(ENABLE_ROCSOLVER_K_BATCH)
+    find_package(rocblas CONFIG REQUIRED)
+    find_package(rocsolver CONFIG REQUIRED)
+  endif()
+
+
 
   if(HIP_FOUND)
     message(STATUS "Found HIP: " ${HIP_VERSION})
@@ -603,6 +625,22 @@ if(ENABLE_LIBRI)
   find_package(LibRI REQUIRED)
 endif()
 
+if(ENABLE_DDLA OR ENABLE_GDLA)
+  find_package(LibDDLA 0.0.7 REQUIRED CONFIG)
+endif()
+if(ENABLE_GDLA)
+  find_package(LibGDLA CONFIG REQUIRED)
+endif()
+
+if(ENABLE_GREENX_MINIMAX)
+  enable_language(Fortran)
+  find_package(GreenX REQUIRED)
+endif()
+
+if(ENABLE_RPA_ELPA_GPU)
+  find_package(hip REQUIRED CONFIG)
+  find_package(hipblas REQUIRED CONFIG)
+endif()
 if(ENABLE_LIBXC)
   find_package(Libxc CONFIG REQUIRED)
   if(Libxc_ENABLE_CUDA AND Libxc_VERSION VERSION_GREATER_EQUAL "7.1.0")

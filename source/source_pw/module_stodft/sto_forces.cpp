@@ -156,7 +156,7 @@ void Sto_Forces<FPTYPE, Device>::cal_stoforce(const int nspin,
         ModuleBase::remove_net_force(ucell.nat, force);
     }
 
-    GlobalV::ofs_running << setiosflags(std::ios::fixed) << std::setprecision(6) << std::endl;
+    GlobalV::ofs_running << std::setiosflags(std::ios::fixed) << std::setprecision(6) << std::endl;
 
     // output force in unit eV/Angstrom
     GlobalV::ofs_running << std::endl;

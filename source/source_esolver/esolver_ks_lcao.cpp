@@ -240,7 +240,24 @@ void ESolver_KS_LCAO<TK, TR>::before_scf(UnitCell &ucell, const int istep, const
     {
         ModuleBase::WARNING_QUIT("ESolver_KS_LCAO::before_scf", "p_hamilt does not exist");
     }
-    this->dmat.dm->init_dmr(*hamilt_lcao->getHR());
+    // H(R) also holds the exact-exchange cells of the whole Born-von Karman supercell, while the SCF
+    // uses D(R) only within the orbital range of the other terms (density, mixing; exact exchange
+    // takes D(k)). Keep that range unless D(R) is written out, read in, propagated, or used for
+    // forces and stresses.
+    const std::vector<int>& orbital_ijr = hamilt_lcao->get_orbital_ijr();
+    const bool dmr_out = this->inp_->out_dmr[0];
+    const bool dmr_in = this->inp_->init_chg == "dm" || this->inp_->init_chg == "dm_no_renormalize";
+    const bool dmr_fs = this->inp_->cal_force || this->inp_->cal_stress;
+    if (!orbital_ijr.empty() && !dmr_out && !dmr_in && !dmr_fs && this->inp_->esolver_type != "tddft")
+    {
+        hamilt::HContainer<TR> orbital(hamilt_lcao->getHR()->get_paraV());
+        orbital.insert_ijrs(&orbital_ijr);
+        this->dmat.dm->init_dmr(orbital);
+    }
+    else
+    {
+        this->dmat.dm->init_dmr(*hamilt_lcao->getHR());
+    }
 
     // 11) decide the strategy for initializing the charge density and DMR
     if (istep == 0) // at the first SCF step, initialize from files when requested
@@ -631,9 +648,24 @@ void ESolver_KS_LCAO<TK, TR>::iter_finish(
     // call iter_finish() of ESolver_KS, where the band gap is calculated,
     // eig and occ are printed, magnetization is calculated,
     // charge mixing is performed, potential is updated,
-    // Harris-Foulkes and Kohn-Sham energies are computed, and meta-GGA terms,
-    // JSON output and density restart files are handled
+    // HF and kS energies are computed, meta-GGA, Jason and restart
+#ifdef __EXX
+    // the separate EXX loop may stop an inner SCF above scf_thr (ABACUS_EXX_INNER_THR)
+    const double scf_thr_input = this->scf_thr;
+    const double scf_ene_thr_input = this->scf_ene_thr;
+    if (this->exx_info_.info_global.cal_exx)
+    {
+        this->scf_thr = this->exx_info_.info_ri.real_number
+            ? this->exx_nao.exd->inner_scf_thr(iter, this->drho, scf_thr_input)
+            : this->exx_nao.exc->inner_scf_thr(iter, this->drho, scf_thr_input);
+        this->scf_ene_thr *= this->scf_thr / scf_thr_input;
+    }
+#endif
     ESolver_KS::iter_finish(ucell, istep, iter, conv_esolver);
+#ifdef __EXX
+    this->scf_thr = scf_thr_input;
+    this->scf_ene_thr = scf_ene_thr_input;
+#endif
 
     // overwrite occ_mat.txt with the latest occupation matrix and the
     // actual charge-density residual; ESolver_KS::iter_finish() above has

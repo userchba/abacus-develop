@@ -411,3 +411,12 @@ if(ENABLE_LCAO)
                  "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1")
   endif()
 endif()
+
+if(ENABLE_LCAO)
+  add_executable(MODULE_HSOLVER_k_batch_check test_k_batch_check.cpp
+                                              ../k_batch_check.cpp)
+  target_link_libraries(MODULE_HSOLVER_k_batch_check
+                        PRIVATE abacus_compile_requirements abacus_linalg_libs)
+  add_test(NAME MODULE_HSOLVER_k_batch_check
+           COMMAND MODULE_HSOLVER_k_batch_check)
+endif()

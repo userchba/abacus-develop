@@ -2,6 +2,8 @@
 #define EXX_LRI_INTERFACE_H
 
 #include "exx_lri.h"
+#include <algorithm>
+#include <cstdlib>
 #include "source_estate/module_charge/chg_mix.h"
 #include "source_estate/module_dm/density_matrix.h" // mohan add 2025-11-04
 #include "source_hamilt/hamilt.h"
@@ -50,11 +52,20 @@ public:
     Exx_LRI_Interface(const Exx_Info_RI& info_ri, const Exx_Info_Global& info_global)
     {
         this->exx_ptr = std::make_shared<Exx_LRI<Tdata>>(info_ri);
+        const char* ratio = std::getenv("ABACUS_EXX_INNER_THR");
+        if (ratio != nullptr)
+            { this->inner_ratio_ = std::max(0.0, std::atof(ratio)); }
         this->info_global = info_global;
         this->hybrid_step_ = info_global.hybrid_step;
     }
     Exx_LRI_Interface() = delete;
 
+    /// changes whenever cal_exx_elec() rebuilds Hexxs
+    int get_hexx_version() const
+    {
+        return this->hexx_version_;
+    }
+    double inner_scf_thr(int iter, double drho, double scf_thr);
     void set_gpu(const bool use_gpu)
     {
 #ifdef __GPU_RI
@@ -197,6 +208,11 @@ public:
     /// nullptr: no dependence on the number of two_level_step, contributeHk will do enerything normally.
     /// 0: the first outer loop. If restart, contributeHk will directly add Hexx to Hloc. else, do nothing.
     /// >0: not the first outer loop. contributeHk will do enerything normally.
+    double inner_ratio_ = 0.1;  // ABACUS_EXX_INNER_THR; 0 keeps every inner SCF at scf_thr
+    int hexx_version_ = 0;      // number of cal_exx_elec() calls, see get_hexx_version()
+    double inner_drho1_ = 0.0;  // drho of the first iteration of the current inner SCF
+    bool inner_loose_ = false;  // the current iteration uses a threshold above scf_thr
+    bool inner_tight_ = false;  // the outer loop has converged: finish at scf_thr
     int two_level_step = 0;
     double etot_last_outer_loop = 0.0;
     module_dm::DensityMatrix<T, double>* dm_last_step;

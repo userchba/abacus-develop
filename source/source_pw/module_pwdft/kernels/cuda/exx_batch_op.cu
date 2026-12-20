@@ -1,13 +1,36 @@
 #include "source_pw/module_pwdft/kernels/exx_batch_op.h"
 
 #include <base/macros/macros.h>
+#ifdef __HIPCC__
+#include <hip/hip_runtime.h>
+#include <hipfft/hipfft.h>
+#else
 #include <cuda_runtime.h>
 #include <cufft.h>
+#endif
 #include <source_base/module_device/device_check.h>
 #include <thrust/complex.h>
 
 namespace hamilt
 {
+#ifdef __HIPCC__
+namespace
+{
+using cufftDoubleComplex = hipfftDoubleComplex;
+using cufftComplex = hipfftComplex;
+using cufftType = hipfftType;
+using cufftResult = hipfftResult;
+using cufftHandle = hipfftHandle;
+constexpr auto CUFFT_Z2Z = HIPFFT_Z2Z;
+constexpr auto CUFFT_C2C = HIPFFT_C2C;
+constexpr auto CUFFT_FORWARD = HIPFFT_FORWARD;
+constexpr auto CUFFT_INVERSE = HIPFFT_BACKWARD;
+constexpr auto cufftExecZ2Z = hipfftExecZ2Z;
+constexpr auto cufftExecC2C = hipfftExecC2C;
+constexpr auto cufftPlanMany = hipfftPlanMany;
+constexpr auto cufftDestroy = hipfftDestroy;
+} // namespace
+#endif
 
 #define THREADS_PER_BLOCK 256
 

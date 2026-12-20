@@ -7,6 +7,7 @@
 #include "constants.h"
 #include "source_base/memory_recorder.h"
 
+#include <algorithm>
 #include<cmath>
 #include<stdexcept>
 
@@ -80,25 +81,32 @@ const std::vector<std::vector<std::vector<double>>> & Sph_Bessel_Recursive::D2::
     std::mutex& cache_mutex = *cache_mutex_;
     const std::lock_guard<std::mutex> lock(cache_mutex);
     rebuild_workspace();
+    // A longer k mesh must also extend the previously allocated radial rows.
+    // Record the actual extent so that a released workspace rebuilds identically.
+    std::size_t rows = ix1_size;
+    for (const std::vector<std::vector<double>>& table : jlx)
+    {
+        rows = std::max(rows, table.size());
+    }
     bool covered = false;
     for (const std::array<std::size_t, 3>& request : requests_)
     {
         if (request[0] >= static_cast<std::size_t>(lmax)
-            && request[1] >= ix1_size && request[2] >= ix2_size)
+            && request[1] >= rows && request[2] >= ix2_size)
         {
             covered = true;
             break;
         }
     }
-    cal_jlx_0( lmax+1, ix1_size, ix2_size );
-    cal_jlx_smallx( lmax+1, ix1_size, ix2_size );
-    cal_jlx_recursive( lmax+1, ix1_size, ix2_size );
+    cal_jlx_0( lmax+1, rows, ix2_size );
+    cal_jlx_smallx( lmax+1, rows, ix2_size );
+    cal_jlx_recursive( lmax+1, rows, ix2_size );
     if (!covered)
     {
-        const std::array<std::size_t, 3> request = {static_cast<std::size_t>(lmax), ix1_size, ix2_size};
+        const std::array<std::size_t, 3> request = {static_cast<std::size_t>(lmax), rows, ix2_size};
         requests_.push_back(request);
     }
-    ModuleBase::Memory::record("ORB::Jl(x)", sizeof(double) * (lmax+1) * ix1_size * ix2_size);
+    ModuleBase::Memory::record("ORB::Jl(x)", sizeof(double) * (lmax+1) * rows * ix2_size);
     return jlx;
 }
 

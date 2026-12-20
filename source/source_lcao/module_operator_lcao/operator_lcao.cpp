@@ -16,6 +16,9 @@
 
 #include <algorithm>
 
+#include <cstdlib>
+#include <string>
+
 namespace hamilt {
 
 template <typename TK, typename TR>
@@ -30,6 +33,21 @@ void OperatorLCAO<TK, TR>::bind_td_info(TD_info* info)
     {
         static_cast<OperatorLCAO*>(this->next_sub_op)->bind_td_info(info);
     }
+}
+
+namespace
+{
+bool operator_lcao_debug_dump_exx_ao_enabled()
+{
+    const char* env = std::getenv("ABACUS_DUMP_EXX_AO");
+    if (env == nullptr)
+    {
+        return false;
+    }
+    const std::string value(env);
+    return !(value.empty() || value == "0" || value == "f" || value == "F"
+             || value == "false" || value == "FALSE");
+}
 }
 
 template <>
@@ -215,6 +233,13 @@ void OperatorLCAO<TK, TR>::init(const int ik_in) {
             if (!this->hr_done)
             {
                 this->contributeHR();
+            }
+            if(PARAM.inp.esolver_type == "tddft"
+               || (PARAM.inp.calculation == "nscf"
+                   && operator_lcao_debug_dump_exx_ao_enabled())
+               || this->separate_hR(nullptr) != nullptr)
+            {
+                this->contributeHk(ik_in);
             }
 
             break;

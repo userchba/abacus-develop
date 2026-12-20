@@ -4,6 +4,7 @@
 #include "availability_validator.h"
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -54,6 +55,8 @@ class InputDomain
     void set_active_when(const std::string& condition);
     void add_requirement(const std::string& when, const std::string& require);
     void add_requirement(const std::string& when, const std::string& require, bool resolve_defaults);
+    /// Names read while resolving defaults, including conditions and target values.
+    std::set<std::string> choice_default_inputs() const;
     std::vector<AvailabilityCondition> choice_defaults(const InputValues& values) const;
 
     bool empty() const;

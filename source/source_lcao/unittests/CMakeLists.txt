@@ -16,6 +16,17 @@ set_tests_properties(
     "OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1;MKL_NUM_THREADS=1;GTEST_FILTER=-*RequiredShared*"
 )
 
+# Compare cached scalar overlaps to the full angular contraction, including
+# non-unit displacements. The cache already normalizes solid harmonics.
+add_test(NAME MODULE_LCAO_cached_orb11
+         COMMAND MODULE_LCAO_shared_radial_tables --gtest_filter=*PrivateOrb11)
+set_tests_properties(
+  MODULE_LCAO_cached_orb11
+  PROPERTIES ENVIRONMENT
+             "ABACUS_RI_ANGULAR=1;OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1;MKL_NUM_THREADS=1"
+             PASS_REGULAR_EXPRESSION "RI angular cache enabled"
+             FAIL_REGULAR_EXPRESSION "FAILED")
+
 if(ENABLE_MPI)
   add_test(
     NAME MODULE_LCAO_shared_radial_tables_mpi
@@ -31,4 +42,15 @@ if(ENABLE_MPI)
     set_tests_properties(MODULE_LCAO_shared_radial_tables_mpi PROPERTIES LABELS
                                                                          gpu)
   endif()
+endif()
+
+if(ENABLE_LCAO)
+  add_executable(test_overlap_harmonics test_overlap_harmonics.cpp)
+  add_test(NAME MODULE_LCAO_overlap_harmonics COMMAND test_overlap_harmonics)
+
+  add_executable(
+    test_radial_simpson test_radial_simpson.cpp
+                        ${ABACUS_SOURCE_DIR}/source_base/math_integral.cpp)
+  add_test(NAME MODULE_LCAO_radial_simpson COMMAND test_radial_simpson)
+
 endif()

@@ -44,6 +44,31 @@ void LRI_CV<Tdata>::clear_cache()
 }
 
 template <typename Tdata>
+void LRI_CV<Tdata>::set_abfs_index(
+    const std::vector<std::vector<std::vector<Numerical_Orbital_Lm>>>& abfs_in,
+    const ModuleBase::Element_Basis_Index::IndexPermutation& abfs_old_to_new)
+{
+    const ModuleBase::Element_Basis_Index::Range range = ModuleBase::Element_Basis_Index::construct_range(abfs_in);
+    this->index_abfs = ModuleBase::Element_Basis_Index::construct_index(range, abfs_old_to_new);
+}
+
+template <typename Tdata>
+void LRI_CV<Tdata>::set_orbitals(
+        const UnitCell &ucell,
+        const LCAO_Orbitals &orb,
+        const std::vector<std::vector<std::vector<Numerical_Orbital_Lm>>> &lcaos_in,
+        const std::vector<std::vector<std::vector<Numerical_Orbital_Lm>>> &abfs_in,
+        const std::vector<std::vector<std::vector<Numerical_Orbital_Lm>>> &abfs_ccp_in,
+        const double &kmesh_times,
+        std::shared_ptr<ORB_gaunt_table> MGT,
+        const bool &init_C,
+        const ModuleBase::Element_Basis_Index::IndexPermutation& abfs_old_to_new)
+{
+    this->set_orbitals(ucell, orb, lcaos_in, abfs_in, abfs_ccp_in, kmesh_times, MGT, init_C, false);
+    this->set_abfs_index(abfs_in, abfs_old_to_new);
+}
+
+template <typename Tdata>
 void LRI_CV<Tdata>::set_orbitals(
     const UnitCell &ucell,
     const LCAO_Orbitals &orb,
@@ -144,10 +169,9 @@ auto LRI_CV<Tdata>::cal_datas(
     ModuleBase::timer::start("LRI_CV", "cal_datas");
 
     std::map<TA,std::map<TAC,Tresult>> Datas;
-    #pragma omp parallel
+    #pragma omp parallel for collapse(2) schedule(dynamic)
     for(size_t i0=0; i0<list_A0.size(); ++i0)
     {
-        #pragma omp for schedule(dynamic) nowait
         for(size_t i1=0; i1<list_A1.size(); ++i1)
         {
             const TA iat0 = list_A0[i0];

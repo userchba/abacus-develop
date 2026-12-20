@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <array>
@@ -197,6 +198,13 @@ bool filter_nonascii_and_comment(std::ifstream& ifs,
 ReadInput::ReadInput(const int& rank)
 {
     this->rank = rank;
+
+    // Reserve the current registry size with room to grow. Only readers
+    // and the help command retain the full parameter descriptions.
+    if (rank == 0 || rank == -1)
+    {
+        this->input_lists.reserve(768);
+    }
 
     // add items
     this->item_system();
@@ -565,14 +573,13 @@ std::string ReadInput::prepare_input(Parameter& param)
         if (item->domain.bound()) { supplied_values[item->label] = item->domain.value(param); }
     }
 
-    InputValues values;
-    const auto snapshot_values = [&]() {
-        for (const std::pair<std::string, Input_Item>& entry : this->input_lists)
-        {
-            if (entry.second.domain.bound()) { values[entry.first] = entry.second.domain.value(param); }
-        }
-    };
-    snapshot_values();
+    // A reset hook may change several fields. Read each rule's dependencies
+    // from the current parameter object instead of copying all fields per reset.
+    std::map<std::string, const Input_Item*> bound;
+    for (const std::pair<std::string, Input_Item>& entry : this->input_lists)
+    {
+        if (entry.second.domain.bound()) { bound.emplace(entry.first, &entry.second); }
+    }
 
     // Resolve each selector before applying its requirements, in registration order.
     // For example, calculation supplies scf_nmax before out_freq_elec reads it;
@@ -580,23 +587,23 @@ std::string ReadInput::prepare_input(Parameter& param)
     for (std::pair<std::string, ModuleIO::Input_Item>& input_item: this->input_lists)
     {
         Input_Item* resetvalue_item = &(input_item.second);
-        if (resetvalue_item->reset_value != nullptr) 
+        if (resetvalue_item->reset_value != nullptr)
         {
             resetvalue_item->reset_value(*resetvalue_item, param);
-            snapshot_values();
         }
-        const std::vector<AvailabilityCondition> defaults = resetvalue_item->domain.choice_defaults(values);
+        InputValues dependencies;
+        for (const std::string& name : resetvalue_item->domain.choice_default_inputs())
+        {
+            dependencies.emplace(name, bound.at(name)->domain.value(param));
+        }
+        const std::vector<AvailabilityCondition> defaults = resetvalue_item->domain.choice_defaults(dependencies);
         for (const AvailabilityCondition& required : defaults)
         {
             if (is_explicit(required.param)) { continue; }
-            const std::vector<std::pair<std::string, Input_Item>>::const_iterator target = std::find_if(
-                input_lists.begin(), input_lists.end(),
-                [&required](const std::pair<std::string, Input_Item>& entry) { return entry.first == required.param; });
-            Input_Item default_input(target->second);
+            Input_Item default_input(*bound.at(required.param));
             default_input.str_values = required.values;
             default_input.read_value(default_input, param);
             const InputValue resolved = default_input.domain.value(param);
-            values[required.param] = resolved;
             const std::string rendered = resolved.format();
             ModuleBase::GlobalFunc::AUTO_SET(required.param, rendered);
         }
@@ -645,7 +652,11 @@ std::string ReadInput::prepare_input(Parameter& param)
         errors += "Invalid INPUT parameter 'out_stru': the optional second value must be >= 0.\n";
     }
 
-    snapshot_values();
+    InputValues values;
+    for (const std::pair<const std::string, const Input_Item*>& entry : bound)
+    {
+        values.emplace(entry.first, entry.second->domain.value(param));
+    }
 
     // Evaluate requirements with explicit values taking precedence over defaults,
     // so a reset cannot hide a conflicting user request.
@@ -713,6 +724,21 @@ void ReadInput::normalize_hs_output_options(Parameter& param)
             [&label](const std::pair<std::string, Input_Item>& entry) { return entry.first == label; });
         return item != this->input_lists.end() && item->second.is_read();
     };
+
+    // Accept both names for the LibRPA file protocol, including old INPUT files.
+    if (item_is_read("out_librpa_ver"))
+    {
+        if (item_is_read("out_librpa_reader_version")
+            && param.input.out_librpa_ver != param.input.out_librpa_reader_version)
+        {
+            ModuleBase::WARNING_QUIT("ReadInput", "Conflicting LibRPA output versions");
+        }
+        param.input.out_librpa_reader_version = param.input.out_librpa_ver;
+    }
+    else
+    {
+        param.input.out_librpa_ver = param.input.out_librpa_reader_version;
+    }
 
     const bool out_hsk_is_read = item_is_read("out_hsk");
     const bool out_mat_hs_is_read = item_is_read("out_mat_hs");
@@ -904,7 +930,9 @@ void ReadInput::write_txt_input(const Parameter& param, const std::string& filen
         // Do not serialize an inactive internal marker as a public INPUT value.
         if (!p_item->domain.can_write(param)) { continue; }
         if ((p_item->label == "td_efield_amp" && param.inp.td_efield_amp.empty())
-            || (p_item->label == "td_dipole_moment" && param.inp.td_dipole_moment.empty()))
+            || (p_item->label == "td_dipole_moment" && param.inp.td_dipole_moment.empty())
+            || (p_item->label == "sternheimer_frequency_grid_file" && param.inp.sternheimer_frequency_grid_file.empty())
+            || (p_item->label == "sternheimer_ao_potential_file" && param.inp.sternheimer_ao_potential_file.empty()))
         {
             continue;
         }
@@ -989,7 +1017,9 @@ void ReadInput::write_txt_input(const Parameter& param, const std::string& filen
             ofs << "\n#Parameters (20.Test)" << std::endl;
         }
 
-        ModuleBase::GlobalFunc::OUTP(ofs, p_item->label, p_item->final_value.str(), p_item->annotation);
+        // Match OUTP formatting without flushing the file for every parameter.
+        ofs << std::setw(30) << p_item->label << " " << p_item->final_value.str()
+            << " #" << p_item->annotation << '\n';
     }
 }
 
@@ -1068,7 +1098,7 @@ void ReadInput::add_item(const Input_Item& item)
     // But rank -1 is used for help system mode where items should also be added
     if (this->rank == 0 || this->rank == -1)
     {
-        this->input_lists.push_back(make_pair(item.label, item));
+        this->input_lists.emplace_back(item.label, item);
     }
 }
 

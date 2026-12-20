@@ -243,6 +243,20 @@ void InputDomain::add_requirement(const std::string& when, const std::string& re
     requirements_.push_back(rule);
 }
 
+std::set<std::string> InputDomain::choice_default_inputs() const
+{
+    std::set<std::string> names;
+    for (const InputRequirement& rule : requirements_)
+    {
+        if (rule.resolve_defaults)
+        {
+            collect_references(rule.when, names);
+            collect_references(rule.require, names);
+        }
+    }
+    return names;
+}
+
 std::vector<AvailabilityCondition> InputDomain::choice_defaults(const InputValues& values) const
 {
     std::vector<AvailabilityCondition> defaults;

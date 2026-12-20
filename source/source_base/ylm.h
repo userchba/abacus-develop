@@ -157,10 +157,10 @@ class Ylm
     //set the first n elements of u to be 0.0
     static void ZEROS(double u[], const int& n);
 
-    private:
-    static long double Fact(const int n);
-    static int Semi_Fact(const int n); 
-    static double sgn(const double x);
+	private:
+	static long double Fact(const int n);
+	static double Semi_Fact(const int n);
+	static double sgn(const double x);
 };
 
 }

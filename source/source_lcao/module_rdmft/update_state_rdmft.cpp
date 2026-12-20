@@ -139,7 +139,7 @@ void RDMFT<TK, TR>::update_charge(UnitCell& ucell)
     }
 
     // charge density symmetrization
-    for (int is = 0; is < nspin; is++)
+    for (int is = 0; is < nspin; ++is)
     {
         module_charge::cal_rhog_symm(is, *(this->charge), rho_basis, ucell.symm);
     }
@@ -184,6 +184,4 @@ template class RDMFT<std::complex<double>, double>;
 template class RDMFT<std::complex<double>, std::complex<double>>;
 
 }
-
-
 

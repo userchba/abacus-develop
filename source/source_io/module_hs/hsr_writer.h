@@ -23,6 +23,23 @@ class HContainer;
 
 namespace ModuleIO
 {
+inline double resolve_csr_sparse_threshold(const double configured_threshold,
+                                              const bool rpa_enabled,
+                                              const int hsr_precision,
+                                              const int r_matrix_precision)
+{
+    if (configured_threshold >= 0.0)
+    {
+        return configured_threshold;
+    }
+    if (rpa_enabled || hsr_precision >= 12 || r_matrix_precision >= 12)
+    {
+        return 1e-12;
+    }
+    return 1e-10;
+}
+
+
 
 /// Generate filename for spin-dependent HR output.
 /// @param numbered whether the ionic step is embedded as a g{step} suffix (out_app_flag == 2)
@@ -89,7 +106,8 @@ template <typename TR>
 void write_hcontainer_csr_binary(const std::string& fname,
                                  hamilt::HContainer<TR>* mat_serial,
                                  const int istep,
-                                 const bool append);
+                                 const bool append,
+                                 const double sparse_threshold = 1e-10);
 
 /// Write H(R) and S(R) in CSR format, unified with write_dmr interface.
 /// @param out_app_flag output mode: 0 = fixed filename, overwritten; 1 = fixed filename, appended;
@@ -108,7 +126,7 @@ void write_hsr(const std::vector<hamilt::HContainer<TR>*>& hr_vec,
                const int istep,
                const std::string& global_out_dir,
                const elecstate::Efermi& eferm,
-               std::ofstream& ofs_running);
+               std::ofstream& ofs_running, const double sparse_threshold = 1e-10);
 
 /// Write a compact H(R) in text CSR format for DeepH: only (atom-pair, R) blocks
 /// that exist in S(R) (i.e. atom pairs with non-zero orbital overlap) are written.
@@ -135,7 +153,7 @@ void write_hsr_compact(const std::vector<hamilt::HContainer<TR>*>& hr_vec,
                        const int istep,
                        const std::string& global_out_dir,
                        const elecstate::Efermi& eferm,
-                       std::ofstream& ofs_running);
+                       std::ofstream& ofs_running, const double sparse_threshold = 1e-10);
 
 } // namespace ModuleIO
 

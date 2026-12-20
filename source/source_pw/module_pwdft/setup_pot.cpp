@@ -46,10 +46,10 @@ void pw::setup_pot(
     //! 2) Symmetrize the charge density (rho)
     //----------------------------------------------------------
 
-    //! Density symmetrization should be behind init_scf, because charge should be
-    //! initialized first. liuyu comment: it should be
-    //! located between init_rho and v_of_rho?
-    for (int is = 0; is < inp.nspin; is++)
+	//! Symmetry_rho should behind init_scf, because charge should be
+	//! initialized first. liuyu comment: Symmetry_rho should be
+	//! located between init_rho and v_of_rho?
+    for (int is = 0; is < inp.nspin; ++is)
     {
         module_charge::cal_rhog_symm(is, chr, pw_rhod, ucell.symm);
     }

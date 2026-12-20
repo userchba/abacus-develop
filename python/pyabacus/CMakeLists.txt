@@ -66,6 +66,11 @@ else()
   endif()
 endif()
 
+# Reproduce the numerical link interface expected by reusable ABACUS targets.
+add_library(abacus_linalg_libs INTERFACE)
+add_library(abacus::linalg_libs ALIAS abacus_linalg_libs)
+target_link_libraries(abacus_linalg_libs INTERFACE ${math_libs})
+
 # add include directories
 include_directories(${BASE_PATH} ${ABACUS_SOURCE_DIR}
                     ${ABACUS_SOURCE_DIR}/source_base/module_container)

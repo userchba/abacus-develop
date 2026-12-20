@@ -7,6 +7,14 @@
 #include "source_hamilt/module_hcontainer/read_hcontainer.h"
 #include "source_lcao/module_ri/exx_lri_interface.h"
 #include "source_lcao/module_ri/ri_2d_comm.h"
+#include "source_base/global_function.h"
+#include "source_base/memory_recorder.h"
+#include "source_base/timer.h"
+#include "source_hamilt/module_hcontainer/hcontainer_funcs.h"
+
+#include <cstdlib>
+#include <string>
+#include <type_traits>
 
 #include <memory>
 
@@ -69,6 +77,27 @@ void reallocate_hcontainer(const std::vector<std::map<int, std::map<TAC, RI::Ten
     {
         hR->allocate(nullptr, true);
     }
+}
+
+/// Whether the SCF keeps exact exchange in its own H(R) on the Born-von Karman cells instead of
+/// extending the shared H(R) with them: only H(k) then needs it, so H(R), its fixed part and
+/// D(R) stay in the orbital range, and the exchange H(R) and H(k) are rebuilt only when Hexxs
+/// change. Everything that reads the shared H(R) as the full Hamiltonian, or rebuilds it by a
+/// route the version check does not see, keeps the extended H(R). ABACUS_EXX_HK_CACHE=0 turns it off.
+template <typename TK>
+bool separate_exx_hr(const Add_Hexx_Type type, const bool restart)
+{
+    const char* setting = std::getenv("ABACUS_EXX_HK_CACHE");
+    if (setting != nullptr && std::string(setting) == "0")
+    {
+        return false;
+    }
+    const Input_para& inp = PARAM.inp;
+    return std::is_same<TK, std::complex<double>>::value && type == Add_Hexx_Type::R && !restart
+           && inp.calculation == "scf" && inp.esolver_type == "ksdft"
+           && (inp.nspin == 1 || inp.nspin == 4) && !inp.cal_force && !inp.cal_stress && inp.out_hsr[0] == 0
+           && !inp.out_hsr_npz && inp.init_chg != "hr" && !inp.deepks_scf
+           && inp.deepks_out_labels == 0 && inp.td_stype == 0;
 }
 
 /// allocate according to BvK cells, used in scf
@@ -157,6 +186,12 @@ OperatorEXX<OperatorLCAO<TK, TR>>::OperatorEXX(HS_Matrix_K<TK>* hsk_in,
     this->restart = restart_in;
     ModuleBase::TITLE("OperatorEXX", "OperatorEXX");
     const Parallel_Orbitals* const pv = hR_in->get_paraV();
+    const bool zero_koffset
+        = (ModuleBase::Vector3<double>(std::fmod(this->kv.get_koffset(0), 1.0),
+                                       std::fmod(this->kv.get_koffset(1), 1.0),
+                                       std::fmod(this->kv.get_koffset(2), 1.0))
+               .norm()
+           < 1e-10);
 
     if (PARAM.inp.calculation == "nscf" && exx_info_ptr->info_global.cal_exx)
     { // for nscf, calculate HexxR from the read-in DM, or read HexxR in
@@ -187,6 +222,38 @@ OperatorEXX<OperatorLCAO<TK, TR>>::OperatorEXX(HS_Matrix_K<TK>* hsk_in,
                 }
             }
             return true;
+        };
+        auto maybe_remap_wigner_seitz = [&](auto& Hexxs_loaded) {
+            std::array<int, 3> Rs_period = {this->kv.nmp[0], this->kv.nmp[1], this->kv.nmp[2]};
+            const bool period_from_kmesh = Rs_period[0] > 0 && Rs_period[1] > 0 && Rs_period[2] > 0;
+            if (!can_remap_wigner_seitz_for_nscf(this->add_hexx_type, period_from_kmesh, zero_koffset))
+            {
+                return;
+            }
+            if (!period_from_kmesh)
+            {
+                const auto inferred = infer_complete_Rs_period_from_Hexxs(Hexxs_loaded);
+                if (!inferred.first)
+                {
+                    if (GlobalV::MY_RANK == 0)
+                    {
+                        ModuleBase::WARNING(
+                            "OperatorEXX",
+                            "Cannot infer a complete BvK period; HexxR Wigner-Seitz remapping is disabled");
+                    }
+                    return;
+                }
+                Rs_period = inferred.second;
+            }
+
+            const WignerSeitzRemapStats stats = remap_Hexxs_wigner_seitz(ucell, Rs_period, Hexxs_loaded);
+            if (GlobalV::MY_RANK == 0)
+            {
+                std::cout << " NSCF EXX Wigner-Seitz remapping enabled with R period: " << Rs_period[0] << " "
+                          << Rs_period[1] << " " << Rs_period[2] << "; input blocks=" << stats.input_blocks
+                          << "; output blocks=" << stats.output_blocks << "; remapped blocks=" << stats.remapped_blocks
+                          << "; split blocks=" << stats.split_blocks << "; max images=" << stats.max_images << std::endl;
+            }
         };
 
         if (PARAM.inp.init_chg == "dmr")
@@ -273,10 +340,12 @@ OperatorEXX<OperatorLCAO<TK, TR>>::OperatorEXX(HS_Matrix_K<TK>* hsk_in,
                 if (exx_info_ptr->info_ri.real_number)
                 {
                     ModuleIO::read_Hexxs_cereal(file_name_exx_cereal, *Hexxd);
+                    maybe_remap_wigner_seitz(*Hexxd);
                 }
                 else
                 {
                     ModuleIO::read_Hexxs_cereal(file_name_exx_cereal, *Hexxc);
+                    maybe_remap_wigner_seitz(*Hexxc);
                 }
             }
             else
@@ -314,14 +383,24 @@ OperatorEXX<OperatorLCAO<TK, TR>>::OperatorEXX(HS_Matrix_K<TK>* hsk_in,
                                          < 1e-10);
 
             const std::array<int, 3> Rs_period = {this->kv.nmp[0], this->kv.nmp[1], this->kv.nmp[2]};
+            HContainer<TR>* target = this->hR;
+            if (separate_exx_hr<TK>(this->add_hexx_type, restart_in))
+            {
+                this->hR_exx.reset(new HContainer<TR>(pv));
+                target = this->hR_exx.get();
+            }
             if (this->use_cell_nearest)
             {
                 this->cell_nearest = init_cell_nearest(ucell, Rs_period);
-                reallocate_hcontainer(ucell.nat, this->hR, Rs_period, &this->cell_nearest);
+                reallocate_hcontainer(ucell.nat, target, Rs_period, &this->cell_nearest);
             }
             else
             {
-                reallocate_hcontainer(ucell.nat, this->hR, Rs_period);
+                reallocate_hcontainer(ucell.nat, target, Rs_period);
+            }
+            if (this->hR_exx)
+            {
+                ModuleBase::Memory::record("OperatorEXX::hR_exx", this->hR_exx->get_memory_size());
             }
         }
 
@@ -410,6 +489,7 @@ void OperatorEXX<OperatorLCAO<TK, TR>>::contributeHR()
         // If in the pre-convergence loop and lacking a good initial guess, skip adding the EXX contribution
         if (in_gga_pre_loop && lacks_good_guess && !this->initial_gga_done)
         {
+            this->hR_exx_version = -1;
             return; // In the non-EXX loop, skip adding EXX contribution
         }
     }
@@ -417,6 +497,37 @@ void OperatorEXX<OperatorLCAO<TK, TR>>::contributeHR()
 
     if (this->add_hexx_type == Add_Hexx_Type::k)
     {
+        return;
+    }
+
+    if (this->hR_exx)
+    {
+        // the exchange H(R) changes only with Hexxs; contributeHk() adds it to H(k)
+        if (XC_Functional::get_func_type() != 4 && XC_Functional::get_func_type() != 5)
+        {
+            this->hR_exx_version = -1;
+            return;
+        }
+        const int version = exx_info_ptr->info_ri.real_number ? this->exd->get_hexx_version()
+                                                               : this->exc->get_hexx_version();
+        if (version != this->hR_exx_version)
+        {
+            this->hR_exx->set_zero();
+            if (exx_info_ptr->info_ri.real_number)
+            {
+                RI_2D_Comm::add_HexxR(this->current_spin, exx_info_ptr->info_global.hybrid_alpha, *this->Hexxd,
+                                      *this->hR->get_paraV(), PARAM.globalv.npol, *this->hR_exx,
+                                      this->use_cell_nearest ? &this->cell_nearest : nullptr);
+            }
+            else
+            {
+                RI_2D_Comm::add_HexxR(this->current_spin, exx_info_ptr->info_global.hybrid_alpha, *this->Hexxc,
+                                      *this->hR->get_paraV(), PARAM.globalv.npol, *this->hR_exx,
+                                      this->use_cell_nearest ? &this->cell_nearest : nullptr);
+            }
+            this->hR_exx_version = version;
+            this->hk_exx.clear();
+        }
         return;
     }
 
@@ -500,6 +611,10 @@ void OperatorEXX<OperatorLCAO<TK, TR>>::contributeHk(int ik)
     // operators used by write_Vxc and RDMFT.
     if (this->add_hexx_type == Add_Hexx_Type::R)
     {
+        if (this->hR_exx && this->hR_exx_version >= 0)
+        {
+            this->add_separate_hk(ik);
+        }
         return;
     }
 
@@ -565,6 +680,59 @@ template OperatorEXX<OperatorLCAO<std::complex<double>, std::complex<double>>>::
     const Exx_Info&,
     Add_Hexx_Type, const int, const bool);
 
+template <typename TK, typename TR>
+const HContainer<TR>* OperatorEXX<OperatorLCAO<TK, TR>>::separate_hR(int* version) const
+{
+    if (version != nullptr)
+    {
+        *version = this->hR_exx ? this->hR_exx_version : -1;
+    }
+    return this->hR_exx.get();
+}
+
+template <typename TK, typename TR>
+void OperatorEXX<OperatorLCAO<TK, TR>>::add_separate_hk(const int ik)
+{
+    ModuleBase::timer::start("OperatorEXX", "add_separate_hk");
+    const Parallel_Orbitals* pv = this->hsk->get_pv();
+    const size_t size = static_cast<size_t>(pv->para_2d().nrloc()) * pv->para_2d().ncloc();
+    auto found = this->hk_exx.find(ik);
+    std::vector<TK> folded;
+    const std::vector<TK>* hk = nullptr;
+    if (found != this->hk_exx.end())
+    {
+        hk = &found->second;
+    }
+    else
+    {
+        // same layout as OperatorLCAO::contributeHk
+        folded.assign(size, TK(0));
+        if (ModuleBase::GlobalFunc::IS_COLUMN_MAJOR_KS_SOLVER(PARAM.inp.ks_solver))
+        {
+            hamilt::folding_HR(*this->hR_exx, folded.data(), this->kvec_d[ik], pv->para_2d().nrloc(), 1);
+        }
+        else
+        {
+            hamilt::folding_HR(*this->hR_exx, folded.data(), this->kvec_d[ik], pv->para_2d().ncloc(), 0);
+        }
+        if ((this->hk_exx.size() + 1) * size * sizeof(TK) <= this->hR_exx->get_memory_size())
+        {
+            hk = &(this->hk_exx[ik] = std::move(folded));
+        }
+        else
+        {
+            hk = &folded;
+        }
+    }
+    TK* target = this->hsk->get_hk();
+    const TK* source = hk->data();
+    for (size_t i = 0; i < size; ++i)
+    {
+        target[i] += source[i];
+    }
+    ModuleBase::timer::end("OperatorEXX", "add_separate_hk");
+}
+
 // explicit member function instantiations for contributeHR
 template void OperatorEXX<OperatorLCAO<double, double>>::contributeHR();
 template void OperatorEXX<OperatorLCAO<std::complex<double>, double>>::contributeHR();
@@ -574,6 +742,15 @@ template void OperatorEXX<OperatorLCAO<std::complex<double>, std::complex<double
 template void OperatorEXX<OperatorLCAO<double, double>>::contributeHk(int);
 template void OperatorEXX<OperatorLCAO<std::complex<double>, double>>::contributeHk(int);
 template void OperatorEXX<OperatorLCAO<std::complex<double>, std::complex<double>>>::contributeHk(int);
+
+// explicit member function instantiations for the separate exchange H(R)
+template const HContainer<double>* OperatorEXX<OperatorLCAO<double, double>>::separate_hR(int*) const;
+template const HContainer<double>* OperatorEXX<OperatorLCAO<std::complex<double>, double>>::separate_hR(int*) const;
+template const HContainer<std::complex<double>>* OperatorEXX<
+    OperatorLCAO<std::complex<double>, std::complex<double>>>::separate_hR(int*) const;
+template void OperatorEXX<OperatorLCAO<double, double>>::add_separate_hk(const int);
+template void OperatorEXX<OperatorLCAO<std::complex<double>, double>>::add_separate_hk(const int);
+template void OperatorEXX<OperatorLCAO<std::complex<double>, std::complex<double>>>::add_separate_hk(const int);
 
 // explicit instantiations for reallocate_hcontainer (first overload)
 template void reallocate_hcontainer<double, double>(

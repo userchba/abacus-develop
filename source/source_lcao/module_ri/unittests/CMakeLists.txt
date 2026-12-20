@@ -10,6 +10,15 @@ if(ENABLE_LCAO)
   add_library(module_ri_libri_usage INTERFACE)
   target_link_libraries(module_ri_libri_usage INTERFACE LibRI::LibRI)
   addtest(
+    TARGET MODULE_RI_exx_lri_test
+    LIBS base device parameter module_ri_libri_usage
+    SOURCES test_exx_lri.cpp)
+  add_test(
+    NAME MODULE_RI_exx_lri_test_mpi
+    COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS}
+            $<TARGET_FILE:MODULE_RI_exx_lri_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(MODULE_RI_exx_lri_test_mpi PROPERTIES PROCESSORS 2 TIMEOUT 60)
+  addtest(
     TARGET MODULE_RI_lri_cv
     LIBS base parameter device module_ri_libri_usage
     SOURCES test_lri_cv.cpp ../lri_cv.cpp
@@ -41,9 +50,7 @@ addtest(
   TARGET MODULE_RI_abfs_vector3_order
   LIBS parameter
   SOURCES test_abfs_vector3_order.cpp)
-addtest(
-  TARGET MODULE_RI_ewald_gamma_g0
-  SOURCES test_ewald_gamma_g0.cpp)
+addtest(TARGET MODULE_RI_ewald_gamma_g0 SOURCES test_ewald_gamma_g0.cpp)
 abacus_copy_test_files(support)
 
 addtest(
@@ -73,3 +80,105 @@ addtest(
   TARGET MODULE_RI_exx_info_test
   LIBS parameter base device
   SOURCES test_exx_info.cpp ../../../source_hamilt/module_xc/exx_info.cpp)
+
+if(ENABLE_LCAO)
+  add_executable(MODULE_RI_ewald_tail_utils_test test_ewald_tail_utils.cpp)
+
+  add_test(
+    NAME MODULE_RI_ewald_tail_utils_test
+    COMMAND ./MODULE_RI_ewald_tail_utils_test
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+  add_executable(MODULE_RI_gaussian_abfs_cutoff_test
+                 test_gaussian_abfs_cutoff.cpp)
+
+  add_test(
+    NAME MODULE_RI_gaussian_abfs_cutoff_test
+    COMMAND ./MODULE_RI_gaussian_abfs_cutoff_test
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+  add_executable(MODULE_RI_gaussian_abfs_2d_integrals_test
+                 test_gaussian_abfs_2d_integrals.cpp)
+
+  add_test(
+    NAME MODULE_RI_gaussian_abfs_2d_integrals_test
+    COMMAND ./MODULE_RI_gaussian_abfs_2d_integrals_test
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+  add_executable(MODULE_RI_ewald_gaussian_cutoff_test
+                 test_ewald_gaussian_cutoff.cpp)
+
+  add_test(
+    NAME MODULE_RI_ewald_gaussian_cutoff_test
+    COMMAND ./MODULE_RI_ewald_gaussian_cutoff_test
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+  add_executable(MODULE_RI_direct_2d_coulomb_test test_direct_2d_coulomb.cpp
+                                                  ../direct_2d_coulomb.cpp)
+  target_include_directories(MODULE_RI_direct_2d_coulomb_test
+                             PRIVATE ${CMAKE_SOURCE_DIR}/source)
+  target_link_libraries(MODULE_RI_direct_2d_coulomb_test
+                        PRIVATE base abacus::linalg_libs device parameter)
+
+  add_test(
+    NAME MODULE_RI_direct_2d_coulomb_test
+    COMMAND ./MODULE_RI_direct_2d_coulomb_test
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+  add_executable(MODULE_RI_direct_3d_coulomb_test test_direct_3d_coulomb.cpp
+                                                  ../direct_2d_coulomb.cpp)
+  target_include_directories(MODULE_RI_direct_3d_coulomb_test
+                             PRIVATE ${CMAKE_SOURCE_DIR}/source)
+  target_link_libraries(MODULE_RI_direct_3d_coulomb_test
+                        PRIVATE base abacus::linalg_libs device parameter)
+
+  add_test(
+    NAME MODULE_RI_direct_3d_coulomb_test
+    COMMAND ./MODULE_RI_direct_3d_coulomb_test
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+  if(ENABLE_MPI)
+    add_executable(MODULE_RI_ewald_mpi_distribution_test
+                   test_ewald_mpi_distribution.cpp)
+    target_link_libraries(MODULE_RI_ewald_mpi_distribution_test
+                          PRIVATE MPI::MPI_CXX module_ri_libri_usage)
+
+    add_test(
+      NAME MODULE_RI_ewald_mpi_distribution_test_parallel
+      COMMAND mpirun -np 4 ./MODULE_RI_ewald_mpi_distribution_test
+      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+    add_executable(MODULE_RI_direct_coulomb_mpi_test test_direct_coulomb_mpi.cpp
+                                                     ../direct_2d_coulomb.cpp)
+    target_include_directories(MODULE_RI_direct_coulomb_mpi_test
+                               PRIVATE ${CMAKE_SOURCE_DIR}/source)
+    target_link_libraries(MODULE_RI_direct_coulomb_mpi_test
+                          PRIVATE base abacus::linalg_libs device parameter)
+
+    add_test(
+      NAME MODULE_RI_direct_coulomb_mpi_test_np1
+      COMMAND mpirun -np 1 ./MODULE_RI_direct_coulomb_mpi_test
+      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    add_test(
+      NAME MODULE_RI_direct_coulomb_mpi_test_np2
+      COMMAND mpirun -np 2 ./MODULE_RI_direct_coulomb_mpi_test
+      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    add_test(
+      NAME MODULE_RI_direct_coulomb_mpi_test_np4
+      COMMAND mpirun -np 4 ./MODULE_RI_direct_coulomb_mpi_test
+      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+  endif()
+
+  addtest(TARGET MODULE_RI_exx_abfs_ctor_orbs_test
+          SOURCES test_exx_abfs_ctor_orbs.cpp)
+  add_executable(MODULE_RI_exx_k2r_test test_exx_k2r.cpp ../exx_k2r.cpp)
+  target_link_libraries(MODULE_RI_exx_k2r_test PRIVATE abacus::linalg_libs)
+  add_test(NAME MODULE_RI_exx_k2r_test COMMAND MODULE_RI_exx_k2r_test)
+
+  if(ENABLE_GDLA)
+    add_executable(MODULE_RI_gdla_exchange_test test_gdla_exchange.cpp
+                                                ../gdla_exchange.cpp)
+    target_link_libraries(MODULE_RI_gdla_exchange_test
+                          PRIVATE base device gdla::gdla abacus::link_libs)
+    add_test(NAME MODULE_RI_gdla_exchange_test
+             COMMAND MODULE_RI_gdla_exchange_test)
+  endif()
+
+  add_executable(test_ri_radial_batch test_ri_radial_batch.cpp)
+  add_test(NAME MODULE_RI_radial_batch COMMAND test_ri_radial_batch)
+
+endif()

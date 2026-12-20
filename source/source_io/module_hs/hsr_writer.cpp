@@ -195,7 +195,8 @@ template <typename TR>
 void ModuleIO::write_hcontainer_csr_binary(const std::string& fname,
                                             hamilt::HContainer<TR>* mat_serial,
                                             const int istep,
-                                            const bool append)
+                                            const bool append,
+                                            const double sparse_threshold)
 {
     std::ios_base::openmode mode = std::ios::out | std::ios::binary;
     if (append && istep > 0)
@@ -238,7 +239,6 @@ void ModuleIO::write_hcontainer_csr_binary(const std::string& fname,
     write_native_value(ofs, nbasis);
     write_native_value(ofs, nR);
 
-    const double sparse_threshold = 1e-10;
     for (const std::tuple<int, int, int>& R_coordinate: R_coordinates)
     {
         const int rx = std::get<0>(R_coordinate);
@@ -302,10 +302,9 @@ void ModuleIO::write_hsr(const std::vector<hamilt::HContainer<TR>*>& hr_vec,
                           const int istep,
                           const std::string& global_out_dir,
                           const elecstate::Efermi& eferm,
-                          std::ofstream& ofs_running)
+                          std::ofstream& ofs_running, const double sparse_threshold)
 {
     const double unit_conversion = 1.0;
-    const double sparse_threshold = 1e-10;
     if (out_type != 1 && out_type != 2)
     {
         ModuleBase::WARNING_QUIT("ModuleIO::write_hsr", "out_type must be 1 or 2");
@@ -343,7 +342,7 @@ void ModuleIO::write_hsr(const std::vector<hamilt::HContainer<TR>*>& hr_vec,
                                 + hsr_gen_fname("hrs", ispin, numbered, istep, out_type);
             if (out_type == 2)
             {
-                write_hcontainer_csr_binary(fname, &hr_serial, istep, append);
+                write_hcontainer_csr_binary(fname, &hr_serial, istep, append, sparse_threshold);
             }
             else
             {
@@ -384,7 +383,7 @@ void ModuleIO::write_hsr(const std::vector<hamilt::HContainer<TR>*>& hr_vec,
                                 + sr_gen_fname(numbered, istep, out_type);
             if (out_type == 2)
             {
-                write_hcontainer_csr_binary(fname, &sr_serial, istep, append);
+                write_hcontainer_csr_binary(fname, &sr_serial, istep, append, sparse_threshold);
             }
             else
             {
@@ -489,7 +488,7 @@ void ModuleIO::write_hsr_compact(const std::vector<hamilt::HContainer<TR>*>& hr_
                                   const int istep,
                                   const std::string& global_out_dir,
                                   const elecstate::Efermi& eferm,
-                                  std::ofstream& ofs_running)
+                                  std::ofstream& ofs_running, const double sparse_threshold)
 {
     const int nspin = hr_vec.size();
     assert(nspin > 0);
@@ -560,7 +559,7 @@ void ModuleIO::write_hsr_compact(const std::vector<hamilt::HContainer<TR>*>& hr_
             // file only after the write returned true.
             const bool h_written = write_hcontainer_csr(
                 fname, ucell, precision, &hr_compact, istep, append, ispin, nspin, "H", representation_note, efermi_eV, true,
-                false, 1.0, 1e-10);
+                false, 1.0, sparse_threshold);
             if (!h_written)
             {
                 const std::string h_write_failed_msg
@@ -582,7 +581,7 @@ void ModuleIO::write_hsr_compact(const std::vector<hamilt::HContainer<TR>*>& hr_
         // S(R) file only on success.
         const bool s_written = write_hcontainer_csr(
             s_fname, ucell, precision, &sr_serial, istep, append, 0, 1, "S", representation_note, 0.0, false,
-            false, 1.0, 1e-10);
+            false, 1.0, sparse_threshold);
         if (!s_written)
         {
             const std::string s_write_failed_msg
@@ -602,32 +601,32 @@ template bool ModuleIO::write_hcontainer_csr<std::complex<double>>(
     hamilt::HContainer<std::complex<double>>*, const int, const bool, const int, const int, const std::string&, const std::string&, const double, const bool, const bool, const double, const double);
 
 template void ModuleIO::write_hcontainer_csr_binary<double>(
-    const std::string&, hamilt::HContainer<double>*, const int, const bool);
+    const std::string&, hamilt::HContainer<double>*, const int, const bool, const double);
 template void ModuleIO::write_hcontainer_csr_binary<std::complex<double>>(
-    const std::string&, hamilt::HContainer<std::complex<double>>*, const int, const bool);
+    const std::string&, hamilt::HContainer<std::complex<double>>*, const int, const bool, const double);
 
 template void ModuleIO::write_hsr<double>(
     const std::vector<hamilt::HContainer<double>*>&,
     const hamilt::HContainer<double>*,
     const UnitCell*, const int, const int, const Parallel_Blkcyclic&,
     const int, const bool, const int*, const int, const int,
-    const std::string&, const elecstate::Efermi&, std::ofstream&);
+    const std::string&, const elecstate::Efermi&, std::ofstream&, const double);
 template void ModuleIO::write_hsr<std::complex<double>>(
     const std::vector<hamilt::HContainer<std::complex<double>>*>&,
     const hamilt::HContainer<std::complex<double>>*,
     const UnitCell*, const int, const int, const Parallel_Blkcyclic&,
     const int, const bool, const int*, const int, const int,
-    const std::string&, const elecstate::Efermi&, std::ofstream&);
+    const std::string&, const elecstate::Efermi&, std::ofstream&, const double);
 
 template void ModuleIO::write_hsr_compact<double>(
     const std::vector<hamilt::HContainer<double>*>&,
     const hamilt::HContainer<double>*,
     const UnitCell*, const int, const int,
     const int, const bool, const int*, const int, const int,
-    const std::string&, const elecstate::Efermi&, std::ofstream&);
+    const std::string&, const elecstate::Efermi&, std::ofstream&, const double);
 template void ModuleIO::write_hsr_compact<std::complex<double>>(
     const std::vector<hamilt::HContainer<std::complex<double>>*>&,
     const hamilt::HContainer<std::complex<double>>*,
     const UnitCell*, const int, const int,
     const int, const bool, const int*, const int, const int,
-    const std::string&, const elecstate::Efermi&, std::ofstream&);
+    const std::string&, const elecstate::Efermi&, std::ofstream&, const double);
