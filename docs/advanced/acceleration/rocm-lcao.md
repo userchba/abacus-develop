@@ -74,6 +74,14 @@ The orbital grid cache is optional and requires `device gpu` and
 directions for a nonsymmetric transition density. Confirm the device has
 room for the grid and the exchange workspace together.
 
+For an open-shell real Gamma calculation with `lr_grad_solver cg`,
+export `ABACUS_LR_PCG=1` on every rank to precondition the Z-vector
+equation by the KS orbital gaps. This can reduce the number of LR exchange
+applications. The preconditioner floors each gap at 1e-8 Ry and leaves
+the Hessian unchanged. It requires positive curvature. Check the reported
+true residual against 1e-6 and compare the excitation forces with the
+default run. The option is inactive in force testing mode.
+
 ## HSE auxiliary integrals on ROCm
 
 A ROCm LCAO build with LibRI and hipBLAS supports two independent

@@ -1,10 +1,107 @@
 #include "zeq_solver.h"
 #include "source_base/opt_cg.h"
+#include "source_base/parallel_reduce.h"
 #include <algorithm>
 #include <cmath>
 #include <sstream>
 namespace LR
 {
+    void solve_Z_PCG(double* z, const double* rhs, int ld, int nstates, const double* gaps,
+                     const std::function<void(const double*, double*)>& apply)
+    {
+        ModuleBase::timer::start("Z_vector", "solve_Z_PCG");
+        const double tol = 1e-6;
+        const double floor_ry = 1e-8;
+        const int maxiter = 100;
+        const std::size_t n = static_cast<std::size_t>(ld) * nstates;
+        const std::size_t storage = std::max<std::size_t>(1, n);
+        std::vector<double> residual(storage);
+        std::vector<double> p(storage);
+        std::vector<double> ap(storage);
+        std::vector<double> inverse(ld);
+        for (int j = 0; j < ld; ++j)
+        {
+            inverse[j] = 1.0 / std::max(gaps[j], floor_ry);
+        }
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            z[i] = 0.0;
+            residual[i] = rhs[i];
+        }
+        // Solve all states in the direct sum of their distributed spaces.
+        // The preconditioner changes the direction, never the stopping norm.
+        double previous = 0.0;
+        int iterations = 0;
+        for (; iterations < maxiter; ++iterations)
+        {
+            double norms[2] = {};
+            for (int state = 0; state < nstates; ++state)
+            {
+                const std::size_t offset = static_cast<std::size_t>(state) * ld;
+                for (int j = 0; j < ld; ++j)
+                {
+                    const std::size_t i = offset + j;
+                    ap[i] = residual[i] * inverse[j];
+                    norms[0] += residual[i] * residual[i];
+                    norms[1] += residual[i] * ap[i];
+                }
+            }
+            Parallel_Reduce::reduce_all(norms, 2);
+            if (norms[0] < tol * tol)
+            {
+                break;
+            }
+            if (!(norms[1] > 0) || !std::isfinite(norms[1]))
+            {
+                ModuleBase::timer::end("Z_vector", "solve_Z_PCG");
+                throw std::runtime_error("Invalid preconditioned Z-vector residual");
+            }
+            const double beta = iterations == 0 ? 0.0 : norms[1] / previous;
+            for (std::size_t i = 0; i < n; ++i)
+            {
+                p[i] = ap[i] + beta * p[i];
+                ap[i] = 0.0;
+            }
+            apply(p.data(), ap.data());
+            double curvature = 0.0;
+            for (std::size_t i = 0; i < n; ++i)
+            {
+                curvature += p[i] * ap[i];
+            }
+            Parallel_Reduce::reduce_all(curvature);
+            if (!(curvature > 0) || !std::isfinite(curvature))
+            {
+                ModuleBase::timer::end("Z_vector", "solve_Z_PCG");
+                throw std::runtime_error("Z-vector PCG requires a positive definite orbital Hessian");
+            }
+            const double step = norms[1] / curvature;
+            for (std::size_t i = 0; i < n; ++i)
+            {
+                z[i] += step * p[i];
+                residual[i] -= step * ap[i];
+            }
+            previous = norms[1];
+            std::cout << "Z-vector PCG iter=" << iterations << " residual=" << std::sqrt(norms[0]) << std::endl;
+        }
+        std::fill(ap.begin(), ap.end(), 0.0);
+        apply(z, ap.data());
+        double error = 0.0;
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            const double diff = ap[i] - rhs[i];
+            error += diff * diff;
+        }
+        Parallel_Reduce::reduce_all(error);
+        const double norm = std::sqrt(error);
+        std::cout << "Z-vector PCG iterations=" << iterations << " true residual=" << norm
+                  << " tolerance=" << tol << std::endl;
+        ModuleBase::timer::end("Z_vector", "solve_Z_PCG");
+        if (!(norm < tol))
+        {
+            throw std::runtime_error("Z-vector PCG failed the true residual check. Excited-state forces are invalid.");
+        }
+    }
+
     void solve_Z_CG(double* const Z, double* R, const int& ld, const int& nstates,
         std::function<void(const double* const, double* const)> f_LZ, const bool test_force)
     {

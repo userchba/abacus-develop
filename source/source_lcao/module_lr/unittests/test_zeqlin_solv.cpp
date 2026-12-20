@@ -438,6 +438,8 @@ TEST(ZeqCGReview, RejectsFalseConvergenceOfScreenedOperator)
         y[0] = factor * x[0];
     };
     EXPECT_THROW(LR::solve_Z_CG(z, rhs, 1, 1, screened, false), std::runtime_error);
+    const double gap = 1.0;
+    EXPECT_THROW(LR::solve_Z_PCG(z, rhs, 1, 1, &gap, screened), std::runtime_error);
 }
 
 TEST(ZeqCGReview, ChecksZeroRhsAgainstTheActualOperator)
@@ -467,4 +469,27 @@ TEST(ZeqCGReview, SmallRhsDoesNotTakeAnUnnecessaryStep)
     LR::solve_Z_CG(z, rhs, 2, 1, diagonal, false);
     EXPECT_DOUBLE_EQ(z[0], 0.0);
     EXPECT_DOUBLE_EQ(z[1], 0.0);
+}
+
+TEST(ZeqCGReview, GapPreconditioningSolvesTwoStatesWithEmptyOwners)
+{
+    const int ld = ModuleBase::world_comm_domain().rank() == 0 ? 2 : 0;
+    const double gaps[] = {0.02, 10.0};
+    const double rhs[] = {1.0, -3.0, 2.0, 5.0};
+    double z[] = {7.0, 7.0, 7.0, 7.0};
+    int calls = 0;
+    const std::function<void(const double*, double*)> apply = [&](const double* x, double* y) {
+        ++calls;
+        for (int i = 0; i < 2 * ld; ++i)
+        {
+            y[i] = gaps[i % ld] * x[i];
+        }
+    };
+    LR::solve_Z_PCG(z, rhs, ld, 2, gaps, apply);
+    EXPECT_EQ(calls, 2);
+    for (int i = 0; i < 4; ++i)
+    {
+        const double expected = ld == 0 ? 7.0 : rhs[i] / gaps[i % 2];
+        EXPECT_NEAR(z[i], expected, 1e-12);
+    }
 }

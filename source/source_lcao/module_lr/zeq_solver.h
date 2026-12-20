@@ -10,6 +10,10 @@
 
 namespace LR
 {
+    /// The local orbital gaps repeat for each state. All ranks apply the operator
+    /// together, including those with zero local particle-hole pairs.
+    void solve_Z_PCG(double* z, const double* rhs, int ld, int nstates, const double* gaps,
+                     const std::function<void(const double*, double*)>& apply);
     void solve_Z_CG(double* const Z, double* R, const int& ld, const int& nstates,
         std::function<void(const double* const, double* const)> f_LZ, const bool test_force);
     void solve_Z_CG(std::complex<double>* const Z, std::complex<double>* R, const int& ld, const int& nstates,

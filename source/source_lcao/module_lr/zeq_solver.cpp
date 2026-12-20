@@ -1,8 +1,49 @@
 #include "zeq_solver.h"
 #include "hamilt_zeq_l.h"
 #include "hamilt_zeq_r.h"
+#include "operator_casida/operator_lr_diag.h"
+#include <cstdlib>
+#include <cstring>
+#include <type_traits>
 namespace LR
 {
+    namespace
+    {
+        template<typename T>
+        void solve_gap_pcg(const GradientInputs<T>&, Z_vector_UL<T>&, T*, const T*, int, int)
+        {
+            throw std::runtime_error("Complex Z-vector PCG is unsupported");
+        }
+
+        // Match the two diagonal blocks of Z_vector_UL, including unequal
+        // local spin sizes and the expanded virtual window used by forces.
+        template<>
+        void solve_gap_pcg(const GradientInputs<double>& inputs, Z_vector_UL<double>& ops,
+                           double* z, const double* rhs, int ld, int nstates)
+        {
+            std::vector<double> gaps(ld, 1.0);
+            int offset = 0;
+            for (int spin = 0; spin < 2; ++spin)
+            {
+                const Parallel_Blkcyclic& pairs = inputs.px[spin];
+                const int count = pairs.size();
+                if (count == 0)
+                {
+                    continue;
+                }
+                const double* energies = inputs.eig_ks.c + spin * inputs.eig_ks.nc;
+                OperatorLRDiag<double> diagonal(energies, pairs, 1, inputs.nocc[spin], inputs.nvirt[spin], false);
+                double* block = gaps.data() + offset;
+                diagonal.act(1, count, 1, block, block);
+                offset += count;
+            }
+            const std::function<void(const double*, double*)> apply = [&ops, ld, nstates](const double* x, double* y) {
+                ops.hPsi(x, y, ld, nstates);
+            };
+            solve_Z_PCG(z, rhs, ld, nstates, gaps.data(), apply);
+        }
+    }
+
     template<typename T>
     void Z_vector_equation(const GradientInputs<T>& inputs,
         const T* const X,
@@ -61,6 +102,15 @@ namespace LR
                 exx_lri, exx_alpha,
 #endif
                 pot_hxc_gs, kv, px, pc, pmat, dft_functional, nk, nloc_per_band, global_dimension);
+            const char* pcg = std::getenv("ABACUS_LR_PCG");
+            if (pcg && std::strcmp(pcg, "1") == 0 && zvec_solver == "cg" && nk == 1
+                && std::is_same<T, double>::value && !test_force)
+            {
+                T* rhs = R.template data<T>();
+                ops_R.hPsi(X, rhs, nloc_per_band, nstates, window_density);
+                solve_gap_pcg(inputs, ops_L, Z, rhs, nloc_per_band, nstates);
+                return;
+            }
             build_and_solve_zeq(ops_R, ops_L, /*nspin_x=*/2, X, R, Z, nloc_per_band, nstates, zvec_solver, test_force, window_density);
         }
         else
