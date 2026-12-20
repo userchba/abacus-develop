@@ -3,6 +3,9 @@
 #include "source_base/module_external/scalapack_connector.h"
 #include "source_base/tool_title.h"
 #include "source_lcao/module_lr/utils/lr_util.h"
+#if defined(__DDLA) && defined(__ROCM)
+#include "../gamma_transform_ddla.h"
+#endif
 namespace LR
 {
 
@@ -44,6 +47,14 @@ std::vector<container::Tensor> cal_dm_trans_pblas(const double* const X_istate,
     {
         c.fix_k(isk);
         const int x_start = isk * px.size();
+#if defined(__DDLA) && defined(__ROCM)
+        if (nks == 1 && type == LR_Util::MO_TYPE::VO
+            && GammaTransform::transform(true, X_istate_data + x_start, dm_trans[isk].data<double>(),
+                                         c.get_pointer(), pc, px, pmat, naos, nocc, nvirt, factor, false))
+        {
+            continue;
+        }
+#endif
 
         char transa = 'N';
         char transb = 'T';

@@ -129,6 +129,21 @@ force array. Look for `HIP Gint force FP64 ready` and the `Gint hip_force`
 timer. Ranks without a suitable grid or enough free memory for the cache
 retain the CPU path. Include setup when comparing short calculations.
 
+### Real Gamma transition densities and AO to MO transforms
+
+For a real single-k-point LR calculation built with MPI, ROCm and DDLA,
+`ABACUS_LR_DDLA_TRANSFORM=1` accelerates the virtual-occupied block.
+Set the flag consistently on every rank and expose one device per rank.
+The transition density uses `(C_v X) C_o^T` so the intermediate has
+one column per occupied orbital. The inverse projection computes
+`C_v^T (V C_o)`. The square AO matrix stays distributed. The occupied
+coefficients, amplitudes and narrow intermediates are reduced across
+the global grid. Budget host memory for these replicated factors.
+Other blocks and incompatible layouts use PBLAS. Check the `ddla_dm`
+and `ddla_ao` timers when they exceed the reporting threshold. Compare
+the full iteration time including MPI reductions and device copies.
+This option is independent of the exchange projection and KS solver.
+
 ### Local Gamma exchange projection with DDLA
 
 For large real Gamma LR calculations built with ROCm, GDLA and DDLA,

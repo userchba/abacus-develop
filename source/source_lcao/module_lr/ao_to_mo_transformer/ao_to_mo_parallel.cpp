@@ -4,6 +4,9 @@
 #include "source_base/tool_title.h"
 #include "source_lcao/module_lr/utils/lr_util.h"
 #include "source_lcao/module_lr/utils/lr_util_print.h"
+#if defined(__DDLA) && defined(__ROCM)
+#include "../gamma_transform_ddla.h"
+#endif
 namespace LR
 {
     //output: col first, consistent with blas
@@ -47,6 +50,15 @@ namespace LR
         {
             const int start = isk * pmat_mo.size();
             coeff.fix_k(isk);
+#if defined(__DDLA) && defined(__ROCM)
+            if (nks == 1 && type == LR_Util::MO_TYPE::VO
+                && GammaTransform::transform(false, mat_ao[isk].data<double>(), mat_mo_data + start,
+                                             coeff.get_pointer(), pcoeff, pmat_mo, pmat_ao,
+                                             naos, nocc, nvirt, factor, add_on))
+            {
+                continue;
+            }
+#endif
 
             //Vc
             container::Tensor Vc(DAT::DT_DOUBLE, DEV::CpuDevice, { pVc.ncloc(), pVc.nrloc() });//row is "inside"(memory contiguity) for pblas
