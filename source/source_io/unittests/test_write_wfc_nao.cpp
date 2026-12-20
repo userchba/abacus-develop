@@ -1,3 +1,4 @@
+#include <cstdio>
 #include "../module_wf/write_wfc_nao.h"
 #include "source_base/module_out/filename.h"
 
@@ -469,7 +470,6 @@ TEST(ModuleIOTest, WriteWfcNaoBinary)
         TestParameters::input().nbands = 2;
         TestParameters::sys().nlocal = 2;
 
-        // Set up test data
         std::string filename = "test_wfc_nao.dat";
         std::vector<double> ctot = {0.1, 0.2, 0.3, 0.4};
         ModuleBase::matrix ekb(2, 2);
@@ -483,10 +483,8 @@ TEST(ModuleIOTest, WriteWfcNaoBinary)
         wg(0, 1) = 1.1;
         wg(1, 1) = 1.2;
 
-        // Call the function to be tested
         ModuleIO::wfc_nao_write2file(filename, ctot.data(), TestParameters::sys().nlocal, 0, ekb, wg, true, false, "");
 
-        // Check the output file
         Binstream wfc(filename, "r");
         int nbands, nlocal;
         wfc >> nbands;
@@ -510,6 +508,8 @@ TEST(ModuleIOTest, WriteWfcNaoBinary)
                 EXPECT_DOUBLE_EQ(ctot, 0.1 + i * 0.2 + j * 0.1);
             }
         }
+        EXPECT_EQ(std::fgetc(wfc.fileptr), EOF);
+        EXPECT_NE(std::feof(wfc.fileptr), 0);
         wfc.close();
 
         // clean up
@@ -607,7 +607,6 @@ TEST(ModuleIOTest, WriteWfcNaoComplexBinary)
         // Set up GlobalV
         TestParameters::input().nbands = 2;
         TestParameters::sys().nlocal = 3;
-        // set up test data
         std::string name = "test_wfc_nao_complex.dat";
         int ik = 0;
         ModuleBase::Vector3<double> kvec_c{0.0, 0.0, 0.0};
@@ -626,7 +625,6 @@ TEST(ModuleIOTest, WriteWfcNaoComplexBinary)
 
         // Call the function
         ModuleIO::wfc_nao_write2file_complex(name, ctot.data(), TestParameters::sys().nlocal, ik, kvec_c, ekb, wg, true, false, "");
-        // Check the output file
 
         Binstream wfc(name, "r");
         int ik1, nbands, nlocal;
@@ -661,6 +659,8 @@ TEST(ModuleIOTest, WriteWfcNaoComplexBinary)
                 EXPECT_DOUBLE_EQ(ctot.imag(), 0.0 + i * 4.0 + j * 2.0);
             }
         }
+        EXPECT_EQ(std::fgetc(wfc.fileptr), EOF);
+        EXPECT_NE(std::feof(wfc.fileptr), 0);
         wfc.close();
         // Clean up
         std::remove(name.c_str());
