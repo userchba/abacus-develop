@@ -83,6 +83,18 @@ std::shared_ptr<Exx_LRI<Tdata>> Exx_LRI<Tdata>::make_lr_workspace(const UnitCell
     const std::array<Tcell, Ndim> period = {kv.nmp[0], kv.nmp[1], kv.nmp[2]};
     workspace->exx_lri.set_parallel(this->mpi_comm, atoms_pos, lattice, period);
     share_exx_geometry(this->exx_lri, workspace->exx_lri);
+#ifdef __GDLA
+    // KS and LR apply exchange sequentially. The Gamma solver replaces G on each call
+    // and returns its output by move. KS force densities remain in the KS workspace.
+    if (gdla_ && gdla_->gamma_pairs())
+    {
+        workspace->gdla_ = gdla_;
+        if (runtime.rank == 0)
+        {
+            std::cout << "LR Gamma 2D exchange backend " << info.exx_backend << std::endl;
+        }
+    }
+#endif
     return workspace;
 }
 

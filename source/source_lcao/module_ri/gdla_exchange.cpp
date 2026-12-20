@@ -1,5 +1,7 @@
 #include "gdla_exchange.h"
-#include <gdla/contractions/periodic_gw.hpp>
+#include <gdla/contractions.hpp>
+#include <type_traits>
+#include <stdexcept>
 #include <cstdlib>
 #include <cstring>
 
@@ -43,11 +45,29 @@ double admission(bool retained)
 } // namespace
 
 template <typename T>
+struct GdlaExchange<T>::Gamma
+{
+    gdla::contractions::GW solver;
+};
+
+template <typename T>
 GdlaExchange<T>::GdlaExchange(const Basis& ao, const Basis& aux, bool gpu, MPI_Comm comm,
                               const std::map<int, Position>& positions,
-                              const std::array<Position, 3>& lattice, Cell period)
-    : engine_(new gdla::contractions::PeriodicGW<T>(ao, aux))
+                              const std::array<Position, 3>& lattice, Cell period, bool gamma_pairs)
 {
+    if (gamma_pairs)
+    {
+        if (!std::is_same<T, double>::value || period != Cell{1, 1, 1})
+        {
+            throw std::invalid_argument("Gamma atom-pair exchange requires a real one-cell mesh");
+        }
+        gamma_.reset(new Gamma);
+        gamma_->solver.use_atom_pairs(ao, aux);
+        gamma_->solver.use_gpu(gpu);
+        gamma_->solver.set_parallel(comm, positions, lattice, period);
+        return;
+    }
+    engine_.reset(new gdla::contractions::PeriodicGW<T>(ao, aux));
     engine_->use_gpu(gpu);
     engine_->prefer_compact_gpu(gpu);
     engine_->set_parallel(comm, positions, lattice, period);
@@ -60,24 +80,37 @@ GdlaExchange<T>::~GdlaExchange() = default;
 template <typename T>
 bool GdlaExchange<T>::compact() const
 {
-    return engine_->uses_compact_gpu();
+    return engine_ && engine_->uses_compact_gpu();
 }
 
 template <typename T>
 void GdlaExchange<T>::set_Vs(const Blocks& v, double threshold)
 {
+    if constexpr (std::is_same<T, double>::value)
+    {
+        if (gamma_) return gamma_->solver.set_Ws(v, threshold);
+    }
     engine_->set_Ws(v, threshold);
 }
 
 template <typename T>
 void GdlaExchange<T>::set_Cs(const Blocks& c, double threshold)
 {
+    if constexpr (std::is_same<T, double>::value)
+    {
+        if (gamma_) return gamma_->solver.set_Cs(c, threshold);
+    }
     engine_->set_Cs(c, threshold);
 }
 
 template <typename T>
 void GdlaExchange<T>::set_sectors(const Sectors* sectors)
 {
+    if (gamma_)
+    {
+        if (sectors) throw std::invalid_argument("Gamma atom pairs require unrestricted output sectors");
+        return;
+    }
     // Changing sectors invalidates the periodic execution plan.
     const bool reduced = sectors != nullptr;
     if (reduced == reduced_ && (!reduced || *sectors == sectors_))
@@ -92,6 +125,15 @@ void GdlaExchange<T>::set_sectors(const Sectors* sectors)
 template <typename T>
 typename GdlaExchange<T>::Blocks GdlaExchange<T>::contract(const Blocks& d, double threshold)
 {
+    if constexpr (std::is_same<T, double>::value)
+    {
+        if (gamma_)
+        {
+            gamma_->solver.set_Gs(d, threshold);
+            gamma_->solver.cal_Sigmas();
+            return std::move(gamma_->solver.Sigmas);
+        }
+    }
     // Consume each spin channel before reusing the same device storage.
     engine_->set_Gs(d, threshold * admit_);
     engine_->cal_Sigmas();

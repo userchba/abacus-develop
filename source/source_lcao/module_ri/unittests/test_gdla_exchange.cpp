@@ -1,4 +1,6 @@
 #include "../gdla_exchange.h"
+#include "source_lcao/module_ri/gamma_coulomb.h"
+#include "source_lcao/module_lr/gamma_pair_projection.h"
 #include "source_base/parallel_global.h"
 #include <cmath>
 #include <complex>
@@ -16,7 +18,7 @@ void check(T value)
     const typename Exchange::Basis basis{{0, 1}};
     const std::map<int, typename Exchange::Position> positions{{0, {0., 0., 0.}}};
     const std::array<typename Exchange::Position, 3> lattice{{{1., 0., 0.}, {0., 1., 0.}, {0., 0., 1.}}};
-    Exchange engine(basis, basis, false, MPI_COMM_SELF, positions, lattice, Cell{3, 1, 1});
+    Exchange engine(basis, basis, false, MPI_COMM_SELF, positions, lattice, Cell{3, 1, 1}, false);
     const auto site = std::make_pair(0, Cell{});
     Blocks c;
     Blocks v;
@@ -44,6 +46,102 @@ void check(T value)
         }
     }
 }
+
+void check_gamma_images()
+{
+    using Blocks = GdlaExchange<double>::Blocks;
+    RI::Tensor<double> original({1, 1});
+    original.ptr()[0] = 3.;
+    Blocks images, folded;
+    images[1][{0, {-1, 0, 0}}] = original;
+    images[1][{0, {0, 0, 0}}] = original;
+    images[1][{0, {1, 0, 0}}] = original;
+    ExxLriDetail::fold_gamma_rows(images, folded);
+    if (folded.at(1).size() != 1 || folded.at(1).at({0, {}}).ptr()[0] != 9. || original.ptr()[0] != 3.)
+    {
+        throw std::runtime_error("Gamma image sum changed the original tensor");
+    }
+    std::array<RI::Tensor<double>, 3> gradient{{original, original, original}};
+    ExxLriDetail::add_gamma_image(gradient, gradient);
+    for (const RI::Tensor<double>& item : gradient)
+    {
+        if (item.ptr()[0] != 6.) throw std::runtime_error("Gamma gradient lost an image");
+    }
+}
+
+void check_pair_projection()
+{
+    // A directed 2 x 1 block with nonconsecutive atoms on this rank.
+    using Blocks = GdlaExchange<double>::Blocks;
+    const int first[] = {0, 1, 2};
+    const double left[] = {1, 2, 3, 4, 5, 6, 7, 8};
+    const double right[] = {2, 4, 6, 8};
+    Blocks blocks;
+    RI::Tensor<double>& h = blocks[2][{0, {}}];
+    h = RI::Tensor<double>({2, 1});
+    h(0, 0) = 2.;
+    h(1, 0) = -1.;
+    double result[2] = {};
+    LR::GammaProjection::project(blocks, first, 3, 4, left, 2, right, 1, 0.5, result);
+    if (result[0] != 2. || result[1] != 10.) throw std::runtime_error("Incorrect local projection");
+    double empty[2] = {};
+    LR::GammaProjection::project(Blocks{}, first, 3, 4, left, 2, right, 1, 0.5, empty);
+    if (empty[0] != 0. || empty[1] != 0.) throw std::runtime_error("Nonzero empty owner");
+}
+
+// K_ij = 4 C_iii V_ij C_jjj D_ij for diagonal, one-orbital coefficients.
+// In particular a nonsymmetric transition density must not be symmetrized,
+// retained from the previous call or screened at the ground-state threshold.
+void check_gamma_response()
+{
+    using Exchange = GdlaExchange<double>;
+    using Cell = Exchange::Cell;
+    using Blocks = Exchange::Blocks;
+    const Exchange::Basis basis{{0, 1}, {1, 1}};
+    const std::map<int, Exchange::Position> positions{{0, {0., 0., 0.}}, {1, {0.5, 0., 0.}}};
+    const std::array<Exchange::Position, 3> lattice{{{1., 0., 0.}, {0., 1., 0.}, {0., 0., 1.}}};
+    Exchange engine(basis, basis, false, MPI_COMM_SELF, positions, lattice, Cell{1, 1, 1}, true);
+    Blocks c;
+    Blocks v;
+    Blocks d;
+    for (int i = 0; i < 2; ++i)
+    {
+        c[i][{i, Cell{}}] = RI::Tensor<double>({1, 1, 1});
+        c[i][{i, Cell{}}].ptr()[0] = 0.5;
+        for (int j = 0; j < 2; ++j)
+        {
+            v[i][{j, Cell{}}] = RI::Tensor<double>({1, 1});
+            v[i][{j, Cell{}}].ptr()[0] = 2.;
+            d[i][{j, Cell{}}] = RI::Tensor<double>({1, 1});
+            d[i][{j, Cell{}}].ptr()[0] = 1. + 2 * i - j * 0.25;
+        }
+    }
+    engine.set_Cs(c, 0.);
+    engine.set_Vs(v, 0.);
+    engine.contract(d, 1.e-4);
+    for (double scale : {1.e-10, -1.e-2})
+    {
+        for (int i = 0; i < 2; ++i)
+        {
+            for (int j = 0; j < 2; ++j)
+            {
+                d[i][{j, Cell{}}].ptr()[0] = scale * (1. + 2 * i - j * 0.25);
+            }
+        }
+        const Blocks h = engine.contract(d, 0.);
+        for (int i = 0; i < 2; ++i)
+        {
+            for (int j = 0; j < 2; ++j)
+            {
+                const double expected = 2. * d.at(i).at({j, Cell{}}).ptr()[0];
+                if (!(std::abs(h.at(i).at({j, Cell{}}).ptr()[0] - expected) < 1.e-12 * std::abs(expected)))
+                {
+                    throw std::runtime_error("Gamma exchange lost a directed density element");
+                }
+            }
+        }
+    }
+}
 }
 
 int main(int argc, char** argv)
@@ -58,8 +156,11 @@ int main(int argc, char** argv)
     BP_WORLD = MPI_COMM_NULL;
     GRID_WORLD = MPI_COMM_NULL;
     DIAG_WORLD = MPI_COMM_NULL;
+    check_gamma_images();
+    check_pair_projection();
+    check_gamma_response();
     check(0.2);
     check(std::complex<double>(0.2, -0.3));
-    std::cout << "GDLA real and complex HSE channels passed" << std::endl;
+    std::cout << "GDLA Gamma response, image folding, projection and HSE channels passed" << std::endl;
     Parallel_Global::finalize_mpi();
 }

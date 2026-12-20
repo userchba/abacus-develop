@@ -127,8 +127,11 @@ inline bool gs_is_hybrid(const std::string& dft_functional)
         /// only for gradient calculation
 
 
-        /// Build and communicate the exchange response once per input density.
-        void cal_Hs() const;
+        /// Return true when the response is still on its native atom-pair owners.
+        bool cal_Hs() const;
+#ifdef __GDLA
+        void project_pairs(T* hpsi) const;
+#endif
 
         /// Gamma and complex Bloch matrix projection, including benchmark indices.
         void project_k(const T* psi_in, T* hpsi) const;

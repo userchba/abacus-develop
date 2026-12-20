@@ -1,5 +1,8 @@
 #ifdef __EXX
 #include "operator_lr_exx.h"
+#ifdef __GDLA
+#include "source_lcao/module_lr/gamma_pair_projection.h"
+#endif
 #include <algorithm>
 #include <array>
 #include <stdexcept>
@@ -152,8 +155,42 @@ namespace LR
         ModuleBase::timer::end("OperatorLREXX", "project_k");
     }
 
+#ifdef __GDLA
     template<typename T>
-    void OperatorLREXX<T>::cal_Hs() const
+    void OperatorLREXX<T>::project_pairs(T* hpsi) const
+    {
+        ModuleBase::timer::start("OperatorLREXX", "project_pairs");
+        const bool occupied = dm_pq_ == MO_TO_AO_TYPE::CC_oo;
+        const int nright = occupied ? nocc : nvirt;
+        std::vector<T> result(static_cast<std::size_t>(nocc) * nright);
+        GammaProjection::project(this->exx_lri.lock()->Hexxs[0], ucell.get_iat2iwt(), ucell.nat, naos,
+                                 &psi_ks_full(0, 0, 0), nocc, &psi_ks_full(0, occupied ? 0 : nocc, 0),
+                                 nright, 2.0 * alpha, result.data());
+        Parallel_Reduce::reduce_all(result.data(), static_cast<int>(result.size()));
+        for (int col = 0; col < pX.ncloc(); ++col)
+        {
+            const int base = pX.icglb(col) * nright;
+            for (int row = 0; row < pX.nrloc(); ++row)
+            {
+                hpsi[col * pX.nrloc() + row] += result[base + pX.irglb(row)];
+            }
+        }
+        ModuleBase::timer::end("OperatorLREXX", "project_pairs");
+    }
+
+    template<typename T>
+    typename GdlaExchange<T>::Blocks gdla_response(GdlaExchange<T>& engine,
+                                                   const typename GdlaExchange<T>::Blocks& density)
+    {
+        ModuleBase::timer::start("OperatorLREXX", "gdla_response");
+        typename GdlaExchange<T>::Blocks h = engine.contract(density, 0.0);
+        ModuleBase::timer::end("OperatorLREXX", "gdla_response");
+        return h;
+    }
+#endif
+
+    template<typename T>
+    bool OperatorLREXX<T>::cal_Hs() const
     {
         ModuleBase::TITLE("OperatorLREXX", "cal_Hs");
         ModuleBase::timer::start("OperatorLREXX", "cal_Hs");
@@ -166,7 +203,7 @@ namespace LR
 
         // 1. set_Ds (once)
         // convert to vector<T*> for the interface of RI_2D_Comm::split_m2D_ktoR (interface will be unified to ct::Tensor)
-        std::vector<std::vector<T>> DMk_trans_vector = this->DM_trans.get_dmk_vec();
+        const std::vector<std::vector<T>>& DMk_trans_vector = this->DM_trans.get_dmk_vec();
         // assert(DMk_trans_vector.size() == nk);
         std::vector<const std::vector<T>*> DMk_trans_pointer(nk);
         for (int ik = 0;ik < nk;++ik) { DMk_trans_pointer[ik] = &DMk_trans_vector[ik]; }
@@ -180,12 +217,28 @@ namespace LR
         // A density-dependent cutoff would make K[aD] differ from aK[D].
         // Pass zero locally; the KS workspace retains its configured SCF threshold.
         constexpr double density_threshold = 0.0;
-        lri->exx_lri.set_Ds(std::move(Ds_trans[0]), density_threshold);
-        lri->exx_lri.cal_Hs();
-        lri->Hexxs[0] = RI::Communicate_Tensors_Map_Judge::comm_map2_first(
-            lri->mpi_comm, std::move(lri->exx_lri.Hs), std::get<0>(judge[0]), std::get<1>(judge[0]));
+        bool pairs = false;
+#ifdef __GDLA
+        if (lri->gdla_)
+        {
+            typename GdlaExchange<T>::Blocks h = gdla_response(*lri->gdla_, Ds_trans[0]);
+            pairs = lri->gdla_->gamma_pairs() && nk == 1 && aims_nbasis.empty()
+                    && (dm_pq_ == MO_TO_AO_TYPE::CC_vo || dm_pq_ == MO_TO_AO_TYPE::CC_oo);
+            lri->Hexxs[0] = pairs ? std::move(h)
+                                  : ExxLriDetail::blocks_to_2D(lri->mpi_comm, std::move(h),
+                                                               std::get<0>(judge[0]), std::get<1>(judge[0]));
+        }
+        else
+#endif
+        {
+            lri->exx_lri.set_Ds(std::move(Ds_trans[0]), density_threshold);
+            lri->exx_lri.cal_Hs();
+            lri->Hexxs[0] = RI::Communicate_Tensors_Map_Judge::comm_map2_first(
+                lri->mpi_comm, std::move(lri->exx_lri.Hs), std::get<0>(judge[0]), std::get<1>(judge[0]));
+        }
         lri->post_process_Hexx(lri->Hexxs[0]);
         ModuleBase::timer::end("OperatorLREXX", "cal_Hs");
+        return pairs;
     }
 
     template<typename T>
@@ -199,8 +252,16 @@ namespace LR
     {
         ModuleBase::TITLE("OperatorLREXX", "act");
         ModuleBase::timer::start("OperatorLREXX", "act");
-        this->cal_Hs();
-        this->project_k(psi_in, hpsi);
+        if (!this->cal_Hs())
+        {
+            this->project_k(psi_in, hpsi);
+        }
+#ifdef __GDLA
+        else
+        {
+            this->project_pairs(hpsi);
+        }
+#endif
         ModuleBase::timer::end("OperatorLREXX", "act");
     }
     template class OperatorLREXX<double>;

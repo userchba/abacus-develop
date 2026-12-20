@@ -39,6 +39,7 @@ struct Exx_Info_RI
     int ewald_tail_max_expansions = 3;
     int ewald_dimension = 3;
     std::string exx_backend = "libri";
+    bool gdla_gamma_pairs = false;
     bool exx_k2r_fft = false;
     double pca_threshold = 0;
     std::vector<std::string> files_abfs;

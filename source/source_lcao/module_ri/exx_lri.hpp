@@ -7,6 +7,9 @@
 #define EXX_LRI_HPP
 
 #include "exx_lri.h"
+#ifdef __GDLA
+#include "gamma_coulomb.h"
+#endif
 #include "ri_2d_comm.h"
 #include "hybrid_image_domain.h"
 #include "source_base/parallel_reduce.h"
@@ -1757,19 +1760,9 @@ void Exx_LRI<Tdata>::cal_exx_ions(const UnitCell& ucell,
 	ModuleBase::TITLE("Exx_LRI","cal_exx_ions");
 	ModuleBase::timer::start("Exx_LRI", "cal_exx_ions");
 
-	// init_radial_table_ions( cal_atom_centres_core(atom_pairs_core_origin), atom_pairs_core_origin );
-
-	// this->m_abfsabfs.init_radial_table(Rradial);
-	// this->m_abfslcaos_lcaos.init_radial_table(Rradial);
-
-	std::vector<TA> atoms(ucell.nat);
-	for(int iat=0; iat<ucell.nat; ++iat)
-		{ atoms[iat] = iat; }
-    std::set<TA> all_atoms;
-    for (int iat = 0; iat < ucell.nat; ++iat)
-    {
-        all_atoms.insert(iat);
-    }
+    std::vector<TA> atoms(ucell.nat);
+    std::iota(atoms.begin(), atoms.end(), 0);
+    const std::set<TA> all_atoms(atoms.begin(), atoms.end());
     int mpi_size = 1;
     MPI_Comm_size(this->mpi_comm, &mpi_size);
 	std::map<TA,TatomR> atoms_pos;
@@ -1796,9 +1789,7 @@ void Exx_LRI<Tdata>::cal_exx_ions(const UnitCell& ucell,
     if (this->info.exx_backend != "libri")
     {
         if (this->use_rotated_n0_long_range)
-        {
-            ModuleBase::WARNING_QUIT("Exx_LRI", "GDLA requires a single HSE channel");
-        }
+            ModuleBase::WARNING_QUIT("Exx_LRI", "GDLA requires a single exchange channel");
         typename GdlaExchange<Tdata>::Basis ao;
         typename GdlaExchange<Tdata>::Basis aux;
         for (int iat = 0; iat < ucell.nat; ++iat)
@@ -1811,13 +1802,12 @@ void Exx_LRI<Tdata>::cal_exx_ions(const UnitCell& ucell,
             }
         }
         const bool gpu = this->info.exx_backend == "gdla_gpu";
+        const bool gamma_pairs = this->info.gdla_gamma_pairs;
         this->gdla_ = std::make_shared<GdlaExchange<Tdata>>(
-            ao, aux, gpu, this->mpi_comm, atoms_pos, latvec, period);
+            ao, aux, gpu, this->mpi_comm, atoms_pos, latvec, period, gamma_pairs);
         if (this->runtime.rank == 0)
-        {
-            std::cout << "HSE exchange backend " << this->info.exx_backend
+            std::cout << (gamma_pairs ? "Gamma 2D exchange backend " : "HSE exchange backend ") << this->info.exx_backend
                       << " compact_gpu=" << this->gdla_->compact() << std::endl;
-        }
     }
 #endif
 
@@ -1831,14 +1821,8 @@ void Exx_LRI<Tdata>::cal_exx_ions(const UnitCell& ucell,
 	if (ewald_settings != this->coulomb_settings.end())
 	{
 		auto selected_range = ExxLriDetail::select_ewald_realspace_range(
-			this->info,
-			ewald_settings->second.second,
-			ucell,
-			this->abfs,
-			this->abfs_old_to_new_per_type,
-			atoms,
-			period_Vs,
-			this->mpi_comm,
+            this->info, ewald_settings->second.second, ucell, this->abfs,
+            this->abfs_old_to_new_per_type, atoms, period_Vs, this->mpi_comm,
 			this->exx_objs[Conv_Coulomb_Pot_K::Coulomb_Method::Ewald].cv,
 			this->exx_objs[Conv_Coulomb_Pot_K::Coulomb_Method::Ewald].evq,
             this->runtime);
@@ -1852,6 +1836,15 @@ void Exx_LRI<Tdata>::cal_exx_ions(const UnitCell& ucell,
 	std::map<TA, std::map<TAC, std::array<RI::Tensor<Tdata>, Ndim>>> dVs;
 	for (const auto& settings_list : this->coulomb_settings)
 	{
+#ifdef __GDLA
+        if (this->gdla_ && this->gdla_->gamma_pairs() && !write_cv && this->coulomb_settings.size() == 1
+            && settings_list.first == Conv_Coulomb_Pot_K::Coulomb_Method::Center2)
+        {
+            ExxLriDetail::gamma_coulomb(this->exx_objs[settings_list.first].cv, ucell, list_As_Vs.first,
+                                        list_As_Vs.second[0], cal_dCV, Vs, dVs);
+            continue;
+        }
+#endif
 		auto Vs_temp = (settings_list.first == Conv_Coulomb_Pot_K::Coulomb_Method::Ewald)
 			? selected_ewald_bare
 			: this->exx_objs[settings_list.first].cv.cal_Vs(
@@ -2017,6 +2010,7 @@ void Exx_LRI<Tdata>::cal_exx_ions(const UnitCell& ucell,
     if (this->gdla_)
     {
         this->gdla_->set_Vs(Vs, V_threshold_short);
+        if (cal_dCV) this->exx_lri.set_Vs(Vs, V_threshold_short);
         Vs.clear();
     }
     else
@@ -2061,6 +2055,15 @@ void Exx_LRI<Tdata>::cal_exx_ions(const UnitCell& ucell,
 				 {"writable_dCws",true},
 				 {"writable_Vws",false},
 				 {"writable_dVws",false}});
+#ifdef __GDLA
+            if (this->gdla_ && this->gdla_->gamma_pairs() && this->coulomb_settings.size() == 1)
+            {
+                this->exx_objs[settings_list.first].cv.clear_cache();
+                Cs = std::move(Cs_dCs.first);
+                dCs = std::move(Cs_dCs.second);
+                continue;
+            }
+#endif
 			auto& Cs_temp = std::get<0>(Cs_dCs);
 			this->exx_objs[settings_list.first].cv.Cws = LRI_CV_Tools::get_CVws(ucell, Cs_temp);
 			Cs = Cs.empty() ? Cs_temp : LRI_CV_Tools::add(Cs, Cs_temp);
@@ -2128,6 +2131,7 @@ void Exx_LRI<Tdata>::cal_exx_ions(const UnitCell& ucell,
     if (this->gdla_)
     {
         this->gdla_->set_Cs(Cs, this->info.C_threshold);
+        if (cal_dCV) this->exx_lri.set_Cs(Cs, this->info.C_threshold);
         Cs.clear();
     }
     else
@@ -2715,14 +2719,9 @@ void Exx_LRI<Tdata>::gdla_contract(
     const std::string& suffix)
 {
     ModuleBase::timer::start("Exx_LRI", "gdla_contract");
-    // The caller takes the energy from the unscreened 2D-split density and the
-    // exchange blocks once they are back in the 2D layout (split_energy).
-    // Only forces and stresses need the density in LibRI's layout.
+    // The derivative contractions need both the spin-resolved density pack and its post-processing copy.
     if (this->runtime.cal_force || this->runtime.cal_stress)
-    {
-        auto& post = this->exx_lri.post_2D;
-        post.saves["Ds_" + suffix] = post.set_tensors_map2(density);
-    }
+        this->exx_lri.set_Ds(density, this->info.dm_threshold, suffix);
     this->exx_lri.Hs = this->gdla_->contract(density, this->info.dm_threshold);
     ModuleBase::timer::end("Exx_LRI", "gdla_contract");
 }
