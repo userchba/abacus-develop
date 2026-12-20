@@ -1,6 +1,7 @@
 #ifndef ABACUS_SOURCE_LCAO_MODULE_LR_CAL_HS_GRAD_H
 #define ABACUS_SOURCE_LCAO_MODULE_LR_CAL_HS_GRAD_H
-#include <cassert>
+#include <array>
+#include <stdexcept>
 #include "source_cell/module_neighbor/sltk_grid_driver.h"
 #include "source_cell/unitcell.h"
 #include "source_basis/module_ao/parallel_orbitals.h"
@@ -68,84 +69,59 @@ inline std::vector<hamilt::HContainer<double>> cal_hs_grad(const char job,
     {
         throw std::invalid_argument("job must be 'S' or 'T'");
     }
-    // allocate dHS (better to use HContainer<Vector3<double>> for access continuity)
-    // hamilt::HContainer<std::array<double, 3>> dHS(&pv);
+    // All three copies have identical atom pairs and image order. Each
+    // integrator call returns the entire gradient for one orbital pair.
     std::vector<hamilt::HContainer<double>> dHS(3, build_hcontainer_local_op<double>(ucell, gd, pv));
-    // std::vector<hamilt::HContainer<double>> dHS(3, build_hcontainer_local_op<double>(ucell, gd, pv));
-    std::vector<double> tmp_deriv(3);
+    const TwoCenterIntegrator& integrator = job == 'S' ? *two_center_bundle.overlap_orb
+                                                       : *two_center_bundle.kinetic_orb;
     const int npol = ucell.get_npol();
-
-    for (int ixyz = 0;ixyz < 3;++ixyz)
+    const int pairs = dHS[0].size_atom_pairs();
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 16)
+#endif
+    for (int p = 0; p < pairs; ++p)
     {
-        // traverse ijR to calculate dHS
-        std::vector<int> ijr_info = dHS.at(ixyz).get_ijr_info();
-        // std::vector<int> ijr_info = dHS.at(0).get_ijr_info();
-        std::vector<int>::iterator it = ijr_info.begin();
-        const int npairs = *it++;
-        int npairs_count = 0;
-        while (it != ijr_info.end())
+        const hamilt::AtomPair<double>& pair = dHS[0].get_atom_pair(p);
+        const int i = pair.get_atom_i();
+        const int j = pair.get_atom_j();
+        const int it = ucell.iat2it[i];
+        const int jt = ucell.iat2it[j];
+        const Atom& a = ucell.atoms[it];
+        const Atom& b = ucell.atoms[jt];
+        const ModuleBase::Vector3<double> dtau = ucell.get_tau(j) - ucell.get_tau(i);
+        const std::vector<int> rows = pv.get_indexes_row(i);
+        const std::vector<int> cols = pv.get_indexes_col(j);
+        const int images = pair.get_R_size();
+        for (int ir = 0; ir < images; ++ir)
         {
-            ++npairs_count;
-            const int iat0 = *it++;
-            const int it0 = ucell.iat2it[iat0];
-            const Atom& atom0 = ucell.atoms[it0];
-            const ModuleBase::Vector3<double> tau0 = ucell.get_tau(iat0);
-            std::vector<int> row_indexes = pv.get_indexes_row(iat0);
-
-            const int iat1 = *it++;
-            const int it1 = ucell.iat2it[iat1];
-            const Atom& atom1 = ucell.atoms[it1];
-            const ModuleBase::Vector3<double> tau1 = ucell.get_tau(iat1);
-            std::vector<int> col_indexes = pv.get_indexes_col(iat1);
-
-            const int nR = *it++;
-
-            for (int iR = 0;iR < nR;++iR)
+            const ModuleBase::Vector3<int> cell = pair.get_R_index(ir);
+            const ModuleBase::Vector3<double> r(cell.x, cell.y, cell.z);
+            const ModuleBase::Vector3<double> displacement = (dtau + r * ucell.latvec) * ucell.lat0;
+            std::array<hamilt::BaseMatrix<double>*, 3> blocks;
+            for (int axis = 0; axis < 3; ++axis)
             {
-                // Read the three components in separate statements. The order in which function
-                // arguments are evaluated is UNSPECIFIED in C++, so `Vector3<double>(*it++, *it++, *it++)`
-                // may store the R triple permuted and silently corrupt periodic systems.
-                const int Rx = *it++;
-                const int Ry = *it++;
-                const int Rz = *it++;
-                const ModuleBase::Vector3<double> R(Rx, Ry, Rz);    // int to double
-                ModuleBase::Vector3<double> relative_position = (tau1 - tau0 + R * ucell.latvec) * ucell.lat0;
-                hamilt::BaseMatrix<double>* dHS_block = dHS[ixyz].find_matrix(iat0, iat1, R.x, R.y, R.z);
-                // `ijr_info` came from this very container, so a miss means the indices are wrong.
-                assert(dHS_block != nullptr);
-
-                // OMP can be used here
-                for (int lw0 = 0;lw0 < row_indexes.size();lw0 += npol)    // spin 1-3 of dHS is not needed at nspin=4
+                blocks[axis] = &dHS[axis].get_atom_pair(p).get_HR_values(ir);
+            }
+            for (int row = 0; row < rows.size(); row += npol)
+            {
+                const int u = rows[row] / npol;
+                const int m = a.iw2m[u];
+                const int m0 = m % 2 == 0 ? -m / 2 : (m + 1) / 2;
+                for (int col = 0; col < cols.size(); col += npol)
                 {
-                    const int gw0 = row_indexes[lw0] / npol;
-                    const int l0 = atom0.iw2l[gw0];
-                    const int n0 = atom0.iw2n[gw0];
-                    const int m0 = atom0.iw2m[gw0];
-                    const int M0 = (m0 % 2 == 0) ? -m0 / 2 : (m0 + 1) / 2;      // convert m (0,1,...2l) to M (-l, -l+1, ..., l-1, l)
-                    for (int lw1 = 0;lw1 < col_indexes.size();lw1 += npol)
+                    const int v = cols[col] / npol;
+                    const int n = b.iw2m[v];
+                    const int m1 = n % 2 == 0 ? -n / 2 : (n + 1) / 2;
+                    std::array<double, 3> grad;
+                    integrator.calculate(it, a.iw2l[u], a.iw2n[u], m0, jt, b.iw2l[v], b.iw2n[v], m1,
+                                         displacement, nullptr, grad.data());
+                    for (int axis = 0; axis < 3; ++axis)
                     {
-                        const int& gw1 = col_indexes[lw1] / npol;
-                        const int l1 = atom1.iw2l[gw1];
-                        const int n1 = atom1.iw2n[gw1];
-                        const int m1 = atom1.iw2m[gw1];
-                        const int M1 = (m1 % 2 == 0) ? -m1 / 2 : (m1 + 1) / 2;
-                        switch (job)
-                        {
-                        case 'S':
-                            two_center_bundle.overlap_orb->calculate(it0, l0, n0, M0, it1, l1, n1, M1,
-                                relative_position, nullptr, tmp_deriv.data());
-                            break;
-                        case 'T':
-                            two_center_bundle.kinetic_orb->calculate(it0, l0, n0, M0, it1, l1, n1, M1,
-                                relative_position, nullptr, tmp_deriv.data());
-                            break;
-                        }
-                        dHS_block->get_value(lw0, lw1) = tmp_deriv[ixyz];
+                        blocks[axis]->get_value(row, col) = grad[axis];
                     }
                 }
             }
         }
-        assert(npairs == npairs_count);
     }
     return dHS;
 }
