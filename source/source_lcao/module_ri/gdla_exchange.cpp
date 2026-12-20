@@ -1,12 +1,48 @@
 #include "gdla_exchange.h"
+#include "source_base/parallel_reduce.h"
+#include "source_base/timer.h"
+
 #include <gdla/contractions.hpp>
-#include <type_traits>
-#include <stdexcept>
+#include <gdla/gdla_config.h>
 #include <cstdlib>
 #include <cstring>
+#include <iostream>
+#include <stdexcept>
+#include <type_traits>
+#include <vector>
 
 namespace
 {
+class GammaDerivatives : public gdla::contractions::GW
+{
+  public:
+    bool has_dc = false;
+    bool has_dv = false;
+#if GDLA_HAS_GAMMA_EXCHANGE_DERIVATIVE
+    void add(const Native& inner, const Native& outer, double* result, int atoms)
+    {
+        const Tiles g = screened_tiles("Gs_", inner, 0., 2);
+        const Tiles ext = screened_tiles("Gs_", outer, 0., 2);
+        const Tiles& c = field("Cs_");
+        const Tiles& w = field("Ws_");
+        std::vector<double> local(3 * atoms);
+        for (int k = 0; k < 3; ++k)
+        {
+            std::map<int, double> force;
+            const Tiles& dc = field("Cs_d" + std::to_string(k));
+            const Tiles& dw = field("Ws_d" + std::to_string(k));
+            gdla::contractions::detail::Pair2D::exchange_derivative_device(*grid_, ao_, aux_, c, w, dc, dw, g, ext, force);
+            for (const std::pair<const int, double>& f : force)
+            {
+                local.at(3 * f.first + k) = f.second;
+            }
+        }
+        Parallel_Reduce::reduce_all(local.data(), 3 * atoms);
+        for (int j = 0; j < 3 * atoms; ++j) result[j] += local[j];
+    }
+#endif
+};
+
 // The spin blocks of one SCF step (uu and ud with SOC) are screened differently, and
 // blocks cross the threshold as the density converges. Each change of the G directory
 // makes the engine rebuild its execution plan (about 10 s per call for Mo2C SOC on a 9^3
@@ -47,7 +83,7 @@ double admission(bool retained)
 template <typename T>
 struct GdlaExchange<T>::Gamma
 {
-    gdla::contractions::GW solver;
+    GammaDerivatives solver;
 };
 
 template <typename T>
@@ -138,6 +174,69 @@ typename GdlaExchange<T>::Blocks GdlaExchange<T>::contract(const Blocks& d, doub
     engine_->set_Gs(d, threshold * admit_);
     engine_->cal_Sigmas();
     return std::move(engine_->Sigmas);
+}
+
+template <typename T>
+bool GdlaExchange<T>::request_derivatives(const std::string& backend, bool gamma_pairs, int spins, bool stress, int rank)
+{
+    const char* request = std::getenv("ABACUS_LR_GDLA_FORCE");
+    if (!request || std::strcmp(request, "1") != 0)
+    {
+        return false;
+    }
+#if GDLA_HAS_GAMMA_EXCHANGE_DERIVATIVE
+    if (!std::is_same<T, double>::value || backend != "gdla_gpu" || !gamma_pairs || spins != 2 || stress)
+    {
+        throw std::invalid_argument("Device LR derivatives require two spins at real Gamma with gdla_gpu and no stress");
+    }
+    if (rank == 0)
+    {
+        std::cout << "LR Gamma 2D analytic exchange derivatives gdla_gpu" << std::endl;
+    }
+    return true;
+#else
+    throw std::invalid_argument("ABACUS_LR_GDLA_FORCE requires LibGDLA with Gamma exchange derivatives");
+#endif
+}
+
+template <typename T>
+bool GdlaExchange<T>::has_derivatives() const
+{
+    return gamma_ && gamma_->solver.has_dc && gamma_->solver.has_dv;
+}
+
+template <typename T>
+void GdlaExchange<T>::set_derivatives(const std::array<Blocks, 3>& data, bool coulomb, double threshold)
+{
+    if constexpr (std::is_same<T, double>::value)
+    {
+        if (!gamma_) throw std::invalid_argument("Gamma derivatives need a Gamma 2D backend");
+        for (int k = 0; k < 3; ++k)
+        {
+            const std::string suffix = "d" + std::to_string(k);
+            if (coulomb) gamma_->solver.set_Ws(data[k], threshold, suffix);
+            else gamma_->solver.set_Cs(data[k], threshold, suffix);
+        }
+        if (coulomb) gamma_->solver.has_dv = true;
+        else gamma_->solver.has_dc = true;
+    }
+    else throw std::invalid_argument("Gamma derivatives need a real density");
+}
+
+template <typename T>
+void GdlaExchange<T>::add_derivative(const Blocks& inner, const Blocks& outer, double* f, int atoms)
+{
+#if GDLA_HAS_GAMMA_EXCHANGE_DERIVATIVE
+    ModuleBase::timer::Scope timer("GdlaExchange", "add_derivative");
+    if constexpr (std::is_same<T, double>::value)
+    {
+        if (!has_derivatives()) throw std::logic_error("Gamma exchange derivatives were not initialized");
+        gamma_->solver.add(inner, outer, f, atoms);
+    }
+    else throw std::invalid_argument("Gamma derivatives need a real density");
+#else
+    throw std::logic_error("LibGDLA Gamma exchange derivatives unavailable");
+#endif
 }
 
 template class GdlaExchange<double>;

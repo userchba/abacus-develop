@@ -119,6 +119,59 @@ void check_projection_holes()
 // K_ij = 4 C_iii V_ij C_jjj D_ij for diagonal, one-orbital coefficients.
 // In particular a nonsymmetric transition density must not be symmetrized,
 // retained from the previous call or screened at the ground-state threshold.
+void check_gamma_derivative(int rank)
+{
+    using Exchange = GdlaExchange<double>;
+    using Cell = Exchange::Cell;
+    using Blocks = Exchange::Blocks;
+    if (!Exchange::request_derivatives("gdla_gpu", true, 2, false, rank))
+    {
+        return;
+    }
+    const Exchange::Basis basis{{0, 1}, {1, 1}};
+    const std::map<int, Exchange::Position> positions{{0, {0., 0., 0.}}, {1, {0.5, 0., 0.}}};
+    const std::array<Exchange::Position, 3> lattice{{{1., 0., 0.}, {0., 1., 0.}, {0., 0., 1.}}};
+    Exchange engine(basis, basis, true, MPI_COMM_WORLD, positions, lattice, Cell{1, 1, 1}, true);
+    Blocks c;
+    Blocks v;
+    Blocks density;
+    std::array<Blocks, 3> dc;
+    std::array<Blocks, 3> dv;
+    if (rank == 0)
+    {
+        for (int i = 0; i < 2; ++i)
+        {
+            c[i][{i, Cell{}}] = RI::Tensor<double>({1, 1, 1});
+            c[i][{i, Cell{}}].ptr()[0] = 0.5;
+            const int j = 1 - i;
+            v[i][{j, Cell{}}] = RI::Tensor<double>({1, 1});
+            v[i][{j, Cell{}}].ptr()[0] = 2.;
+            density[i][{j, Cell{}}] = RI::Tensor<double>({1, 1});
+            density[i][{j, Cell{}}].ptr()[0] = i + 1.;
+            dv[1][i][{j, Cell{}}] = RI::Tensor<double>({1, 1});
+            dv[1][i][{j, Cell{}}].ptr()[0] = i == 0 ? 3. : -3.;
+        }
+    }
+    engine.set_Cs(c, 0.);
+    engine.set_Vs(v, 0.);
+    engine.set_derivatives(dc, false, 0.);
+    engine.set_derivatives(dv, true, 0.);
+    double result[6] = {};
+    engine.add_derivative(density, density, result, 2);
+    // C_ii = 1/2 gives the identity pair expansion. dV_01/dy_0 = 3
+    // contributes 3 * (D_01^2 + D_10^2) on the first atom in the
+    // full derivative. add_derivative assigns only the two exterior
+    // endpoints. For identical densities, the interior term is equal.
+    const double expected[6] = {0, 15, 0, 0, -15, 0};
+    for (int i = 0; i < 6; ++i)
+    {
+        if (!(std::abs(2. * result[i] - expected[i]) < 1.e-11))
+        {
+            throw std::runtime_error("Wrong endpoint or Cartesian component in Gamma exchange derivative");
+        }
+    }
+}
+
 void check_gamma_response()
 {
     using Exchange = GdlaExchange<double>;
@@ -187,6 +240,7 @@ int main(int argc, char** argv)
     check_pair_projection();
     check_projection_holes();
     check_gamma_response();
+    check_gamma_derivative(rank);
     check(0.2);
     check(std::complex<double>(0.2, -0.3));
     std::cout << "GDLA Gamma response, image folding, projection and HSE channels passed" << std::endl;

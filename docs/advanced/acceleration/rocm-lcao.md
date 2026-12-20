@@ -66,7 +66,7 @@ both `Gamma 2D exchange backend gdla_gpu` and `LR Gamma 2D exchange backend
 gdla_gpu` at runtime. Check the `gdla_contract` and `gdla_response` timers
 when they exceed the timer reporting threshold.
 
-With `cal_force 1`, the analytical exchange derivatives still use LibRI.
+With `cal_force 1`, coupled KS-LR exchange derivatives use LibRI.
 Use a Libxc build with third derivatives (KXC) for LR gradients. Stress,
 rotated auxiliary bases and multiple exchange channels are unsupported.
 The orbital grid cache is optional and requires `device gpu` and
@@ -104,6 +104,18 @@ and a fresh operator application before accepting each root. Inspect the
 reported residuals and verify root identity when comparing calculations.
 Increase `pw_diag_nmax` if the iteration limit is reached. The extra
 applications can increase the cost of an LR calculation.
+
+### Standalone Gamma exchange derivatives
+
+For two-spin standalone LR forces using real Gamma `gdla_gpu`, set
+`ABACUS_LR_GDLA_FORCE=1` on every rank. This needs a LibGDLA installation
+with `GDLA_HAS_GAMMA_EXCHANGE_DERIVATIVE` enabled at build time. Reconfigure
+and rebuild ABACUS against its headers and shared library. The option
+moves the dC and dV contractions to the atom-pair device backend. The
+two-center integrals, final endpoint accumulation and other force terms
+still include host work. Look for the analytic derivative message and
+the `GdlaExchange add_derivative` timer. A request with an older GDLA
+build fails explicitly. Coupled KS-LR forces keep their original path.
 
 ### Local Gamma exchange projection with DDLA
 

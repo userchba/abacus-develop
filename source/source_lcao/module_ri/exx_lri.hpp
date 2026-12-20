@@ -1754,8 +1754,7 @@ void Exx_LRI<Tdata>::init_spencer(const MPI_Comm& mpi_comm_in,
 }
 
 template<typename Tdata>
-void Exx_LRI<Tdata>::cal_exx_ions(const UnitCell& ucell,
-								  const bool write_cv)
+void Exx_LRI<Tdata>::initialize_ions(const UnitCell& ucell, bool write_cv, bool device_gradients)
 {
 	ModuleBase::TITLE("Exx_LRI","cal_exx_ions");
 	ModuleBase::timer::start("Exx_LRI", "cal_exx_ions");
@@ -2010,23 +2009,22 @@ void Exx_LRI<Tdata>::cal_exx_ions(const UnitCell& ucell,
     if (this->gdla_)
     {
         this->gdla_->set_Vs(Vs, V_threshold_short);
-        if (cal_dCV) this->exx_lri.set_Vs(Vs, V_threshold_short);
+        if (cal_dCV && !device_gradients) this->exx_lri.set_Vs(Vs, V_threshold_short);
         Vs.clear();
+        if (device_gradients)
+            this->gdla_->set_derivatives(LRI_CV_Tools::change_order(std::move(dVs)), true, this->info.V_grad_threshold);
     }
     else
 #endif
     if (!use_retained_images)
-    {
         this->exx_lri.set_Vs(std::move(Vs), V_threshold_short, this->use_rotated_n0_long_range ? "short" : "");
-    }
 	if (this->use_rotated_n0_long_range)
 	{
 		this->exx_lri.set_Vs(std::move(Vs_long), this->info.V_threshold_long, "long");
 	}
-	if(cal_dCV)
+	if (cal_dCV && !device_gradients)
 	{
-		std::array<std::map<TA, std::map<TAC, RI::Tensor<Tdata>>>, Ndim>
-			dVs_order = LRI_CV_Tools::change_order(std::move(dVs));
+		std::array<std::map<TA, std::map<TAC, RI::Tensor<Tdata>>>, Ndim> dVs_order = LRI_CV_Tools::change_order(std::move(dVs));
 		this->exx_lri.set_dVs(std::move(dVs_order), this->info.V_grad_threshold);
 		if(this->runtime.cal_stress)
 		{
@@ -2131,8 +2129,10 @@ void Exx_LRI<Tdata>::cal_exx_ions(const UnitCell& ucell,
     if (this->gdla_)
     {
         this->gdla_->set_Cs(Cs, this->info.C_threshold);
-        if (cal_dCV) this->exx_lri.set_Cs(Cs, this->info.C_threshold);
+        if (cal_dCV && !device_gradients) this->exx_lri.set_Cs(Cs, this->info.C_threshold);
         Cs.clear();
+        if (device_gradients)
+            this->gdla_->set_derivatives(LRI_CV_Tools::change_order(std::move(dCs)), false, this->info.C_grad_threshold);
     }
     else
 #endif
@@ -2141,10 +2141,9 @@ void Exx_LRI<Tdata>::cal_exx_ions(const UnitCell& ucell,
     }
     ExxLriDetail::maybe_set_weighted_short_config(this->exx_lri, this->info, this->runtime.rank);
 
-	if(cal_dCV)
+	if (cal_dCV && !device_gradients)
 	{
-		std::array<std::map<TA, std::map<TAC, RI::Tensor<Tdata>>>, Ndim>
-			dCs_order = LRI_CV_Tools::change_order(std::move(dCs));
+		std::array<std::map<TA, std::map<TAC, RI::Tensor<Tdata>>>, Ndim> dCs_order = LRI_CV_Tools::change_order(std::move(dCs));
 		this->exx_lri.set_dCs(std::move(dCs_order), this->info.C_grad_threshold);
 		if(this->runtime.cal_stress)
 		{

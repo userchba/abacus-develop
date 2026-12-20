@@ -317,6 +317,18 @@ namespace LR
 
 #ifdef __EXX
     template<typename TK>
+    static void add_force_from_kernel(const ExxForceTwoDM<int, int, 3, TK>& kernel, ModuleBase::matrix& force)
+    {
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            for (const std::pair<const int, TK>& entry : kernel.force[axis])
+            {
+                force(entry.first, axis) += std::real(entry.second);
+            }
+        }
+    }
+
+    template<typename TK>
     ModuleBase::matrix LR_Force<TK>::cal_force_exx_dm_trans(
         const std::map<int, std::map<TAC, RI::Tensor<TK>>>& dm_trans,
         const double& alpha,
@@ -324,6 +336,13 @@ namespace LR
     {
         ModuleBase::matrix f_exx_dmtrans(this->ucell_.nat, 3);
         const std::shared_ptr<Exx_LRI<TK>> workspace = this->exx_lri_.lock();
+#ifdef __GDLA
+        if (GdlaExchange<TK>* engine = workspace->gradient_engine())
+        {
+            engine->add_derivative(dm_trans, dm_trans, f_exx_dmtrans.c, this->ucell_.nat);
+            return f_exx_dmtrans * (-4.0 * alpha);
+        }
+#endif
         RI::Exx<int, int, 3, TK>& exx_lri_kernel = workspace->get();
         // Use the same unscreened density response as the LR energy operator.
         constexpr double density_threshold = 0.0;
@@ -351,15 +370,6 @@ namespace LR
     {
         ModuleBase::matrix f_exx_gs_diff(this->ucell_.nat, 3);
         const std::shared_ptr<Exx_LRI<TK>> workspace = this->exx_lri_.lock();
-        RI::Exx<int, int, 3, TK>& exx_lri_kernel = workspace->get();
-        ExxForceTwoDM<int, int, 3, TK> lr_exx_kernel(std::move(exx_lri_kernel));
-
-        auto add_force_from_kernel = [&lr_exx_kernel, &f_exx_gs_diff]() {
-            for (std::size_t idim = 0; idim < 3; ++idim)
-                for (const auto& force_item : lr_exx_kernel.force[idim])
-                    f_exx_gs_diff(force_item.first, idim) += std::real(force_item.second);
-            };
-
         auto transpose_dm = [](const std::map<int, std::map<TAC, RI::Tensor<TK>>>& dm)
             -> std::map<int, std::map<TAC, RI::Tensor<TK>>>
             {
@@ -375,6 +385,18 @@ namespace LR
                 return dm_transpose;
             };
 
+#ifdef __GDLA
+        if (GdlaExchange<TK>* engine = workspace->gradient_engine())
+        {
+            engine->add_derivative(dm_gs, relaxed_diff_dm, f_exx_gs_diff.c, this->ucell_.nat);
+            engine->add_derivative(transpose_dm(relaxed_diff_dm), transpose_dm(dm_gs),
+                                   f_exx_gs_diff.c, this->ucell_.nat);
+            return f_exx_gs_diff * (-2.0 * alpha);
+        }
+#endif
+        RI::Exx<int, int, 3, TK>& exx_lri_kernel = workspace->get();
+        ExxForceTwoDM<int, int, 3, TK> lr_exx_kernel(std::move(exx_lri_kernel));
+
         // `cal_force` calculates Pulay term.
         // If D_IJ = D_KL(H - F = Pulay), it caluclates 0.5 * d(ik | jl).
         // Multiply spin factor (outside) on it gives the final result.
@@ -388,7 +410,7 @@ namespace LR
         if (workspace->get_info().exx_backend == "libri")
             lr_exx_kernel.cal_Hs({ "", "", spin_suffix });  // using dm_gs as D_KL
         lr_exx_kernel.cal_force(relaxed_diff_dm, { "", "", spin_suffix , "", "" }); // using relaxed_diff_dm as D_IJ
-        add_force_from_kernel();
+        add_force_from_kernel(lr_exx_kernel, f_exx_gs_diff);
 
         // 2. Hellmann-Feynman term
         const auto& dm_gs_transpose = transpose_dm(dm_gs);
@@ -397,7 +419,7 @@ namespace LR
         if (workspace->get_info().exx_backend == "libri")
             lr_exx_kernel.cal_Hs({ "", "", spin_suffix });  // using relaxed_diff_dm as D_KL
         lr_exx_kernel.cal_force(dm_gs_transpose, { "", "", spin_suffix , "", "" }); // using dm_gs as D_IJ
-        add_force_from_kernel();
+        add_force_from_kernel(lr_exx_kernel, f_exx_gs_diff);
 
         // move back
         exx_lri_kernel = std::move(lr_exx_kernel);

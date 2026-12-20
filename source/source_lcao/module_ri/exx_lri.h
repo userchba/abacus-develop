@@ -160,7 +160,25 @@ public:
                       const K_Vectors& kv_in,
                       const LCAO_Orbitals& orb,
                       const std::vector<std::vector<std::vector<Numerical_Orbital_Lm>>>& abfs_in);
-    void cal_exx_ions(const UnitCell& ucell, const bool write_cv = false);
+    void cal_exx_ions(const UnitCell& ucell, const bool write_cv = false)
+    {
+        initialize_ions(ucell, write_cv, false);
+    }
+    void cal_lr_ions(const UnitCell& ucell, bool write_cv)
+    {
+        bool gradients = false;
+#ifdef __GDLA
+        gradients = runtime.cal_force && GdlaExchange<Tdata>::request_derivatives(
+            info.exx_backend, info.gdla_gamma_pairs, runtime.nspin, runtime.cal_stress, runtime.rank);
+#endif
+        initialize_ions(ucell, write_cv, gradients);
+    }
+#ifdef __GDLA
+    GdlaExchange<Tdata>* gradient_engine() const
+    {
+        return gdla_ && gdla_->has_derivatives() ? gdla_.get() : nullptr;
+    }
+#endif
     void cal_cut_coulomb_cs(
 		std::map<TA, std::map<TAC, RI::Tensor<Tdata>>>& Vs_cut_IJR,
 		std::map<TA, std::map<TAC, RI::Tensor<Tdata>>>& Cs,
@@ -215,7 +233,8 @@ public:
 private:
     ExxLriDetail::CudaPool cuda_pool_;
     std::array<int, 3> hybrid_images_period_{{1, 1, 1}};
-	// Keep an owned copy: RPA_LRI may construct Exx_LRI from a temporary
+    void initialize_ions(const UnitCell& ucell, bool write_cv, bool device_gradients);
+    // Keep an owned copy: RPA_LRI may construct Exx_LRI from a temporary
 	// local Exx_Info_RI when the cut/full Coulomb settings are adjusted.
 	// Storing a reference here leaves a dangling reference after that caller
 	// returns and can corrupt the subsequent RI matrix construction.

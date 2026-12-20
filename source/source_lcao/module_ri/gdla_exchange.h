@@ -7,6 +7,7 @@
 #include <memory>
 #include <mpi.h>
 #include <set>
+#include <string>
 
 namespace gdla
 {
@@ -37,6 +38,10 @@ class GdlaExchange
     void set_Vs(const Blocks& v, double threshold);
     void set_Cs(const Blocks& c, double threshold);
     void set_sectors(const Sectors* sectors);
+    static bool request_derivatives(const std::string& backend, bool gamma_pairs, int spins, bool stress, int rank);
+    bool has_derivatives() const;
+    void set_derivatives(const std::array<Blocks, 3>& data, bool coulomb, double threshold);
+    void add_derivative(const Blocks& inner, const Blocks& outer, double* f, int atoms);
     Blocks contract(const Blocks& d, double threshold);
 
   private:

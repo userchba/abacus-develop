@@ -886,7 +886,7 @@ Use the same scheme for consistent SCF and NSCF bands. A source configuration mi
         item.annotation = "LCAO exchange contraction backend";
         item.category = "Exact Exchange (LCAO)";
         item.type = "String";
-        item.description = "Choose libri, gdla_cpu or gdla_gpu. GDLA requires ENABLE_GDLA and standard RI screening. Supports energy-only HSE SCF or real Gamma PBE0 KS-LR with Spencer correction, symmetry -1 and optional forces. Standalone PBE0 LR supports NSCF excitation energies and derivatives. KS and LR exchange use GDLA. Force derivatives use LibRI.";
+        item.description = "Choose libri, gdla_cpu or gdla_gpu. GDLA requires ENABLE_GDLA and standard RI screening. Supports energy-only HSE SCF or real Gamma PBE0 KS-LR with Spencer correction, symmetry -1 and optional forces. Standalone PBE0 LR supports NSCF excitation energies and derivatives. KS and LR exchange use GDLA. The standalone two-spin LR exchange derivatives can use a GDLA device build with ABACUS_LR_GDLA_FORCE=1. Other exchange force derivatives use LibRI.";
         item.default_value = "libri";
         item.unit = "";
         read_sync_string(input.exx_backend);
