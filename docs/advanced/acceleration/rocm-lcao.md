@@ -82,6 +82,22 @@ the Hessian unchanged. It requires positive curvature. Check the reported
 true residual against 1e-6 and compare the excitation forces with the
 default run. The option is inactive in force testing mode.
 
+### Local Gamma exchange projection with DDLA
+
+For large real Gamma LR calculations built with ROCm, GDLA and DDLA,
+set `ABACUS_LR_DDLA_PROJECT=1` to run the two local orbital projection
+products on the DCU. Each rank needs exactly one visible device. Map
+local ranks to distinct DCUs before starting ABACUS. The local handle
+uses `MPI_COMM_SELF` and empty owners still join the subsequent reduction.
+The CPU projection remains the default. Measure repeated `project_pairs`
+calls including the initial device setup and data transfers. Small blocks
+and short runs may be slower on the device.
+
+This switch does not select the ground-state eigensolver. The separate
+`ks_solver ddla` GPU path expects each rank to see the allocated set of
+devices on the node for its sharing check. Use separate KS and LR jobs
+when those visibility requirements differ.
+
 ## HSE auxiliary integrals on ROCm
 
 A ROCm LCAO build with LibRI and hipBLAS supports two independent

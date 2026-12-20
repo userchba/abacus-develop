@@ -4,6 +4,12 @@
 #include "source_base/module_external/blas_connector.h"
 #include "source_lcao/module_ri/gdla_exchange.h"
 
+#if defined(__DDLA) && defined(__ROCM)
+#include "gamma_project_ddla.h"
+#include <cstdlib>
+#include <cstring>
+#include <type_traits>
+#endif
 #include <cstddef>
 #include <vector>
 
@@ -81,6 +87,17 @@ void project(const typename GdlaExchange<T>::Blocks& blocks, const int* first, i
     }
     const std::vector<T> l = cols.gather(left, naos, nleft);
     const std::vector<T> r = rows.gather(right, naos, nright);
+#if defined(__DDLA) && defined(__ROCM)
+    if constexpr (std::is_same<T, double>::value)
+    {
+        const char* request = std::getenv("ABACUS_LR_DDLA_PROJECT");
+        if (request && std::strcmp(request, "1") == 0)
+        {
+            project_ddla(h, l, r, m, n, nleft, nright, scale, result);
+            return;
+        }
+    }
+#endif
     std::vector<T> tmp(static_cast<std::size_t>(m) * nleft);
     BlasConnector::gemm_cm('N', 'N', m, nleft, n, T(1), h.data(), m, l.data(), n, T(0), tmp.data(), m);
     BlasConnector::gemm_cm('T', 'N', nright, nleft, m, T(scale), r.data(), m, tmp.data(), m, T(0), result, nright);

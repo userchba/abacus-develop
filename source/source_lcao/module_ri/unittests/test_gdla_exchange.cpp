@@ -89,6 +89,33 @@ void check_pair_projection()
     if (empty[0] != 0. || empty[1] != 0.) throw std::runtime_error("Nonzero empty owner");
 }
 
+void check_projection_holes()
+{
+    // Exercise a rectangular rank-local H, including a missing block,
+    // non-unit scaling, two sets of columns and overwrite semantics.
+    using Blocks = GdlaExchange<double>::Blocks;
+    const int first[] = {0, 1, 3, 4};
+    const double left[] = {1, 2, 3, 4, 5, -1, -2, -3, 1, -5};
+    const double right[] = {5, 1, 3, 4, -2, 1, -1, 2, 2, 1, 3, 4, 1, 5, 0};
+    Blocks blocks;
+    blocks[1][{0, {}}] = RI::Tensor<double>({2, 1});
+    blocks[1][{0, {}}](0, 0) = -2;
+    blocks[1][{0, {}}](1, 0) = 3;
+    blocks[3][{2, {}}] = RI::Tensor<double>({1, 1});
+    blocks[3][{2, {}}](0, 0) = -1;
+    double result[6] = {1, 2, 3, 4, 5, 6};
+    LR::GammaProjection::project(blocks, first, 4, 5, left, 2, right, 3, -0.25, result);
+    for (int j = 0; j < 2; ++j)
+    {
+        for (int i = 0; i < 3; ++i)
+        {
+            const double* r = right + 5 * i;
+            const double expected = -0.25 * ((-2 * r[1] + 3 * r[2]) * left[5 * j] - r[4] * left[5 * j + 3]);
+            if (result[i + 3 * j] != expected) throw std::runtime_error("Incorrect sparse pair projection");
+        }
+    }
+}
+
 // K_ij = 4 C_iii V_ij C_jjj D_ij for diagonal, one-orbital coefficients.
 // In particular a nonsymmetric transition density must not be symmetrized,
 // retained from the previous call or screened at the ground-state threshold.
@@ -158,6 +185,7 @@ int main(int argc, char** argv)
     DIAG_WORLD = MPI_COMM_NULL;
     check_gamma_images();
     check_pair_projection();
+    check_projection_holes();
     check_gamma_response();
     check(0.2);
     check(std::complex<double>(0.2, -0.3));
