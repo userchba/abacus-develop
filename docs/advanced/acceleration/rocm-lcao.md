@@ -117,6 +117,18 @@ still include host work. Look for the analytic derivative message and
 the `GdlaExchange add_derivative` timer. A request with an older GDLA
 build fails explicitly. Coupled KS-LR forces keep their original path.
 
+### Real Gamma force integration
+
+For two-spin FP64 calculations with `device gpu`, `ABACUS_HIP_GINT=1`
+and no stress, `ABACUS_HIP_GINT_FORCE=1` enables local-potential forces
+on the DCU. The grid plan samples orbitals and their three derivatives
+at the current geometry, then reuses the samples across applications.
+The force path accepts either one or both spin channels and uses both
+directions of a transition density. It accumulates into the supplied
+force array. Look for `HIP Gint force FP64 ready` and the `Gint hip_force`
+timer. Ranks without a suitable grid or enough free memory for the cache
+retain the CPU path. Include setup when comparing short calculations.
+
 ### Local Gamma exchange projection with DDLA
 
 For large real Gamma LR calculations built with ROCm, GDLA and DDLA,

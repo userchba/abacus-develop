@@ -35,6 +35,7 @@ class GintInfo
 #ifdef __ROCM
     // Owned by this geometry. Replacing GintInfo invalidates orbital samples and pair offsets.
     HipGrid::Plan* hip_grid();
+    HipGrid::Plan* hip_force_grid();
 
   private:
     std::shared_ptr<HipGrid::Plan> hip_grid_;
