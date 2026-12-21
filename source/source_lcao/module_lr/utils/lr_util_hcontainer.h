@@ -171,9 +171,10 @@ namespace LR_Util
                 hR.insert_pair(tmp);
             }
         }
-        hR.allocate(nullptr, true);
-        // hR.set_paraV(&pmat);
+        // Folding an allocated pair creates a separate buffer per atom pair.
+        // Fold the images before allocating values so the final values share hR's wrapper.
         if (std::is_same<T, double>::value) { hR.fix_gamma(); }
+        hR.allocate(nullptr, true);
     }
     template <typename T, typename TR>
     void initialize_DMR(module_dm::DensityMatrix<T, TR>& dm,
