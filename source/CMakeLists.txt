@@ -642,6 +642,9 @@ add_subdirectory(source_lcao/module_lr)
 add_subdirectory(source_lcao/module_rdmft) # add by jghan
 
 add_library(driver OBJECT source_main/driver.cpp source_main/driver_run.cpp)
+if(ENABLE_DDLA_K_BATCH)
+  target_compile_definitions(driver PRIVATE ABACUS_DDLA_K_BATCH)
+endif()
 
 # __USE_NVTX gates the NVTX code in source_base/timer.cpp (target base) and
 # source_main/driver.cpp (target driver), so it must be defined on those
@@ -739,6 +742,10 @@ if(USE_CUDA)
     source_pw/module_pwdft/kernels/cuda/vec_mul_vec_complex.cu
     source_pw/module_pwdft/kernels/cuda/exx_cal_energy_op.cu
     source_pw/module_pwdft/kernels/cuda/exx_batch_op.cu)
+  if(ENABLE_LCAO)
+    list(APPEND device_srcs
+         source_hamilt/module_hcontainer/kernel/fold_hip.hip.cu)
+  endif()
   if(USE_CUDA AND ENABLE_GPU_NEIGHBOR_LIST)
     list(APPEND device_srcs source_cell/kernels/cuda/gpu_neighlist_kernels.cu
          source_cell/kernels/cuda/gpu_neighlist_host.cu

@@ -20,7 +20,7 @@
 #include "source_estate/module_dm/dm_from_psi.h"
 #include "source_estate/module_dm/density_matrix.h"
 #include "source_hsolver/parallel_k2d.h"
-#ifdef ABACUS_ROCSOLVER_K_BATCH
+#if defined(ABACUS_ROCSOLVER_K_BATCH) || defined(ABACUS_DDLA_K_BATCH)
 #include "k_batch.h"
 #endif
 
@@ -190,7 +190,7 @@ void HSolverLCAO<T>::parakSolve(HSMatrix<T>& hs,
     int nrow = this->ParaV->para_2d().nrglb();
     int nb2d = this->ParaV->para_2d().nb();
     k2d.set_para_env(psi.get_nk(), nrow, nb2d, this->world_nproc, this->world_rank, nspin);
-#ifdef ABACUS_ROCSOLVER_K_BATCH
+#if defined(ABACUS_ROCSOLVER_K_BATCH) || defined(ABACUS_DDLA_K_BATCH)
     if (this->overlap_cutoff == 0.0 && this->method == "elpa" && this->use_gpu && kpar == this->world_nproc && (nspin == 1 || nspin == 4)
         && try_k_batch(k2d, hs, psi, pes->ekb, nrow, nbands))
     {

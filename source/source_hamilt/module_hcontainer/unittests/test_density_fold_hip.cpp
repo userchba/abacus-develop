@@ -13,7 +13,7 @@ void check(const Complex actual, const Complex expected)
     if (!(std::abs(actual - expected) < 1e-12))
     {
         std::cerr << "GPU " << actual << ", CPU " << expected << std::endl;
-        throw std::runtime_error("HIP density mismatch");
+        throw std::runtime_error("GPU density mismatch");
     }
 }
 } // namespace
@@ -82,6 +82,22 @@ int main()
             check(real_spin[r * 4 + p], pauli[p].real());
         }
     }
-    std::cout << "HIP density, Fourier phase and Pauli components passed" << std::endl;
+    Complex folded[16]{};
+    hamilt::FoldHip::fold(pairs, R, plain, true, 8, kvec, 4, 2, folded);
+    for (int k = 0; k < 2; ++k)
+    {
+        for (int p = 0; p < 4; ++p)
+        {
+            Complex value{};
+            for (int r = 0; r < 2; ++r)
+            {
+                const double angle = 2 * std::acos(-1.) * kvec[3 * k] * R[3 * r];
+                value += std::polar(1., angle) * plain[4 * r + p];
+            }
+            check(folded[k * 8 + (p % 2) * 4 + 2 + p / 2], value);
+        }
+        check(folded[k * 8], Complex{});
+    }
+    std::cout << "GPU density, Fourier phase and Pauli components passed" << std::endl;
     return 0;
 }

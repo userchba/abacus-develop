@@ -3,9 +3,9 @@
 // DATE :   2022-08-17
 //=======================
 
-
 #include "lri_cv.h"
 #include "lri_cv_tools.h"
+#include "ri_radial_batch.h"
 #include "exx_abfs_ctor_orbs.h"
 #include "ri_util.h"
 #include "source_basis/module_ao/elem_basis_idx_orb.h"
@@ -64,7 +64,7 @@ void LRI_CV<Tdata>::set_orbitals(
         const bool &init_C,
         const ModuleBase::Element_Basis_Index::IndexPermutation& abfs_old_to_new)
 {
-    this->set_orbitals(ucell, orb, lcaos_in, abfs_in, abfs_ccp_in, kmesh_times, MGT, init_C, false);
+    this->set_orbitals(ucell, orb, lcaos_in, abfs_in, abfs_ccp_in, kmesh_times, MGT, init_C, RiRadial::cuda_enabled());
     this->set_abfs_index(abfs_in, abfs_old_to_new);
 }
 

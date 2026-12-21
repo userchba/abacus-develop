@@ -1,8 +1,30 @@
 #pragma once
 
+#ifdef __CUDA
+#include "source_base/module_device/device.h"
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#endif
+
 namespace RiRadial
 {
 bool enabled();
+
+// The permuted ABF path has private tables. Select the existing CUDA
+// quadrature independently of the exchange contraction backend.
+inline bool cuda_enabled()
+{
+#ifdef __CUDA
+    const char* batch = std::getenv("ABACUS_RI_BATCH");
+    if (batch && std::strcmp(batch, "1") == 0 && base_device::DeviceContext::instance().get_device_id() >= 0)
+    {
+        std::fprintf(stdout, "RI batch CUDA: using private radial tables\n");
+        return true;
+    }
+#endif
+    return false;
+}
 
 // Both the value and derivative use Simpson weights on an odd, uniform mesh.
 // dk / 3 and the angular prefactors are applied when unpacking the result.
