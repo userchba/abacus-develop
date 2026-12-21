@@ -19,7 +19,7 @@ void check(T value)
     const typename Exchange::Basis basis{{0, 1}};
     const std::map<int, typename Exchange::Position> positions{{0, {0., 0., 0.}}};
     const std::array<typename Exchange::Position, 3> lattice{{{1., 0., 0.}, {0., 1., 0.}, {0., 0., 1.}}};
-    Exchange engine(basis, basis, false, MPI_COMM_SELF, positions, lattice, Cell{3, 1, 1}, false);
+    Exchange engine(basis, basis, false, MPI_COMM_SELF, positions, lattice, Cell{3, 1, 1}, false, false);
     const auto site = std::make_pair(0, Cell{});
     Blocks c;
     Blocks v;
@@ -44,6 +44,70 @@ void check(T value)
         if (!(error < 1e-13))
         {
             throw std::runtime_error("incorrect raw HSE exchange or stale density");
+        }
+    }
+}
+
+void check_periodic_derivatives()
+{
+    using Scalar = std::complex<double>;
+    using Exchange = GdlaExchange<Scalar>;
+    using Cell = Exchange::Cell;
+    const Exchange::Basis basis{{0, 1}, {1, 1}};
+    const std::map<int, Exchange::Position> positions{{0, {}}, {1, {0.5, 0., 0.}}};
+    const std::array<Exchange::Position, 3> lattice{{{1., 0., 0.}, {0., 1., 0.}, {0., 0., 1.}}};
+    const Cell period{3, 1, 1};
+    Exchange ex(basis, basis, false, MPI_COMM_SELF, positions, lattice, period, false, true);
+    Exchange::Blocks c;
+    Exchange::Blocks v;
+    Exchange::Gradient dc;
+    Exchange::Gradient dv;
+    Exchange::Strain dcr;
+    Exchange::Strain dvr;
+    for (int i = 0; i < 2; ++i)
+    {
+        const int sign = 1 - 2 * i;
+        const std::pair<int, Cell> neighbor{1 - i, {sign, 0, 0}};
+        RI::Tensor<Scalar> coefficient({1, 1, 1});
+        coefficient.ptr()[0] = 0.5;
+        c[i][{i, Cell{}}] = coefficient;
+        RI::Tensor<Scalar> potential({1, 1});
+        potential.ptr()[0] = 2.;
+        v[i][neighbor] = potential;
+        dv[1][i][neighbor] = potential * Scalar(1.5 * sign);
+        dvr[1][0][i][neighbor] = potential * Scalar(2.25);
+    }
+    ex.set_Cs(c, 0.);
+    ex.set_Vs(v, 0.);
+    ex.set_derivatives(dc, false, 0.);
+    ex.set_derivatives(dv, true, 0.);
+    ex.set_strain(dcr, false, 0.);
+    ex.set_strain(dvr, true, 0.);
+    for (int spin = 0; spin < 2; ++spin)
+    {
+        Exchange::Blocks density;
+        for (int i = 0; i < 2; ++i)
+        {
+            const int sign = 1 - 2 * i;
+            RI::Tensor<Scalar> tile({1, 1});
+            tile.ptr()[0] = Scalar(spin + 1., sign);
+            density[i][{1 - i, {sign, 0, 0}}] = tile;
+        }
+        const std::string channel = std::to_string(spin);
+        ex.save_density(channel, density);
+    }
+    // Identity pair expansion. Each end contributes half the derivative
+    // of the raw trace. The strain uses the unwrapped distance 1 + 0.5.
+    for (int spin = 0; spin < 2; ++spin)
+    {
+        const double weight = (spin + 1.) * (spin + 1.) + 1.;
+        const Exchange::Forces f = ex.periodic_force(spin, 0.);
+        const RI::Tensor<Scalar> s = ex.periodic_stress(spin, 0.);
+        if (!(std::abs(f[1].at(0) - 3. * weight) < 1.e-11
+              && std::abs(f[1].at(1) + 3. * weight) < 1.e-11
+              && std::abs(s(1, 0) - 4.5 * weight) < 1.e-11 && std::abs(s(0, 1)) < 1.e-11))
+        {
+            throw std::runtime_error("Incorrect periodic exchange endpoints, spin channel or strain");
         }
     }
 }
@@ -132,7 +196,7 @@ void check_gamma_derivative(int rank)
     const Exchange::Basis basis{{0, 1}, {1, 1}};
     const std::map<int, Exchange::Position> positions{{0, {0., 0., 0.}}, {1, {0.5, 0., 0.}}};
     const std::array<Exchange::Position, 3> lattice{{{1., 0., 0.}, {0., 1., 0.}, {0., 0., 1.}}};
-    Exchange engine(basis, basis, true, MPI_COMM_WORLD, positions, lattice, Cell{1, 1, 1}, true);
+    Exchange engine(basis, basis, true, MPI_COMM_WORLD, positions, lattice, Cell{1, 1, 1}, true, false);
     Blocks c;
     Blocks v;
     Blocks density;
@@ -230,7 +294,7 @@ void check_gamma_response()
     const Exchange::Basis basis{{0, 1}, {1, 1}};
     const std::map<int, Exchange::Position> positions{{0, {0., 0., 0.}}, {1, {0.5, 0., 0.}}};
     const std::array<Exchange::Position, 3> lattice{{{1., 0., 0.}, {0., 1., 0.}, {0., 0., 1.}}};
-    Exchange engine(basis, basis, false, MPI_COMM_SELF, positions, lattice, Cell{1, 1, 1}, true);
+    Exchange engine(basis, basis, false, MPI_COMM_SELF, positions, lattice, Cell{1, 1, 1}, true, false);
     Blocks c;
     Blocks v;
     Blocks d;
@@ -286,6 +350,7 @@ int main(int argc, char** argv)
     BP_WORLD = MPI_COMM_NULL;
     GRID_WORLD = MPI_COMM_NULL;
     DIAG_WORLD = MPI_COMM_NULL;
+    check_periodic_derivatives();
     check_gamma_images();
     check_pair_projection();
     check_projection_holes();

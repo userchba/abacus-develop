@@ -14,6 +14,7 @@ namespace gdla
 namespace contractions
 {
 template <class T> class PeriodicGW;
+template <class T> class PeriodicEXX;
 }
 }
 
@@ -27,13 +28,22 @@ class GdlaExchange
     using Cell = std::array<int, 3>;
     using Position = std::array<double, 3>;
     using Blocks = std::map<int, std::map<std::pair<int, Cell>, RI::Tensor<T>>>;
+    using Gradient = std::array<Blocks, 3>;
+    using Strain = std::array<Gradient, 3>;
+    using Forces = std::array<std::map<int, T>, 3>;
     using Sectors = std::map<std::pair<int, int>, std::set<Cell>>;
 
     GdlaExchange(const Basis& ao, const Basis& aux, bool gpu, MPI_Comm comm,
                  const std::map<int, Position>& positions,
-                 const std::array<Position, 3>& lattice, Cell period, bool gamma_pairs);
+                 const std::array<Position, 3>& lattice, Cell period, bool gamma_pairs, bool hse_derivatives);
     ~GdlaExchange();
     bool compact() const;
+    static bool request_hse_derivatives(bool needed, bool gamma_pairs);
+    bool periodic_derivatives() const { return bool(periodic_); }
+    void set_strain(const Strain& data, bool coulomb, double threshold);
+    void save_density(const std::string& spin, const Blocks& density);
+    Forces periodic_force(int spin, double threshold);
+    RI::Tensor<T> periodic_stress(int spin, double threshold);
     bool gamma_pairs() const { return bool(gamma_); }
     void set_Vs(const Blocks& v, double threshold);
     void set_Cs(const Blocks& c, double threshold);
@@ -48,6 +58,8 @@ class GdlaExchange
     struct Gamma;
     std::unique_ptr<Gamma> gamma_;
     std::unique_ptr<gdla::contractions::PeriodicGW<T>> engine_;
+    std::unique_ptr<gdla::contractions::PeriodicEXX<T>> periodic_;
+    std::map<std::string, Blocks> densities_;
     bool reduced_ = false;
     double admit_ = 1.0; // scales the G screening threshold
     Sectors sectors_;

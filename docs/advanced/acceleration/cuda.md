@@ -54,8 +54,9 @@ first k point is checked against the ordinary Hamiltonian construction.
 To isolate solver performance, compare with folding disabled. To run
 the ordinary ELPA baseline, disable folding and set `ABACUS_K_BATCH=off`.
 
-For energy-only HSE SCF, independently enable `ENABLE_LIBRI` and
+For LCAO HSE SCF, independently enable `ENABLE_LIBRI` and
 `ENABLE_GDLA`, use a matching CUDA LibGDLA, and set `exx_backend gdla_gpu`.
+For `nspin 1` or `2`, optional analytic exchange forces and stress use LibRI by default.
 Use NCCL for device communication on systems without a verified GPU-aware
 MPI path. Check for `HSE exchange backend gdla_gpu compact_gpu=1` and
 verify the final exchange loop converges. For the permuted auxiliary

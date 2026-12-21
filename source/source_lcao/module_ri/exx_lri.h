@@ -15,6 +15,7 @@
 #include <RI/physics/Exx.h>
 #ifdef __GDLA
 #include "gdla_exchange.h"
+#include "lri_cv_tools.h"
 #endif
 
 #include <vector>
@@ -252,6 +253,17 @@ private:
 	RI::Exx<TA,Tcell,Ndim,Tdata> exx_lri;
 #ifdef __GDLA
     std::shared_ptr<GdlaExchange<Tdata>> gdla_;
+    // Form the strain field with the original image vectors before periodic folding.
+    void set_gdla_gradients(const UnitCell& cell, const typename GdlaExchange<Tdata>::Gradient& fields,
+                            bool coulomb, double threshold, double strain_threshold)
+    {
+        if (runtime.cal_force) gdla_->set_derivatives(fields, coulomb, threshold);
+        if (runtime.cal_stress)
+        {
+            const typename GdlaExchange<Tdata>::Strain strain = LRI_CV_Tools::cal_dMRs(cell, fields);
+            gdla_->set_strain(strain, coulomb, strain_threshold);
+        }
+    }
     void gdla_contract(const std::map<TA, std::map<TAC, RI::Tensor<Tdata>>>& density,
                        const std::string& suffix);
 #endif

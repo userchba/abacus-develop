@@ -33,7 +33,30 @@ export ABACUS_ELPA_CPU=1
   native ELPA builds without ROCm.
 
 For HSE, select `exx_backend gdla_gpu` separately in a build with GDLA
-support. Compare converged energies, eigenvalues, occupations and iteration
+support. For an LCAO HSE single point with `nspin 1` or `2`, both
+`gdla_gpu` and `gdla_cpu` also accept `cal_force 1` and `cal_stress 1`,
+individually or together. LibGDLA builds the exchange matrix during SCF.
+By default LibRI computes the final analytic exchange forces and stress.
+To use LibGDLA for these contractions as well, export the following on
+every rank before starting ABACUS.
+
+```sh
+export ABACUS_GDLA_HSE_DERIVATIVES=1
+export ABACUS_GDLA_RETAIN_G=0
+```
+
+The first variable selects `PeriodicEXX` for the requested HSE derivatives.
+The second matches the density screening cutoff used by LibRI. The SCF
+matrix can use irreducible sectors. Derivatives sum over the full cell
+pairs, with the last unscreened density retained for each spin. Strain
+uses the image displacement before periodic folding. ABACUS applies the
+spin, hybrid mixing and volume factors. This leaves non-exchange terms
+and Gamma LR settings unchanged. Check for `HSE PeriodicEXX derivatives`
+at startup and `periodic_force` and `periodic_stress` for requested terms
+in the timing report. Compare all components against `exx_backend libri`.
+The energy-only restriction still applies to `nspin 4`.
+
+Compare converged energies, eigenvalues, occupations and iteration
 counts against a matching reference. Compare the sum of both grid timers
 and the total runtime with and without the grid override, keeping the solver
 and MPI layout fixed. Include the first iteration and peak device memory

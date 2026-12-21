@@ -104,7 +104,7 @@ struct GdlaExchange<T>::Gamma
 template <typename T>
 GdlaExchange<T>::GdlaExchange(const Basis& ao, const Basis& aux, bool gpu, MPI_Comm comm,
                               const std::map<int, Position>& positions,
-                              const std::array<Position, 3>& lattice, Cell period, bool gamma_pairs)
+                              const std::array<Position, 3>& lattice, Cell period, bool gamma_pairs, bool hse_derivatives)
 {
     if (gamma_pairs)
     {
@@ -122,6 +122,13 @@ GdlaExchange<T>::GdlaExchange(const Basis& ao, const Basis& aux, bool gpu, MPI_C
     engine_->use_gpu(gpu);
     engine_->prefer_compact_gpu(gpu);
     engine_->set_parallel(comm, positions, lattice, period);
+    // Keep the derivative sums unrestricted, even when H uses irreducible sectors.
+    if (hse_derivatives)
+    {
+        periodic_.reset(new gdla::contractions::PeriodicEXX<T>(ao, aux));
+        periodic_->use_gpu(gpu);
+        periodic_->set_parallel(comm, positions, lattice, period);
+    }
     admit_ = admission(retain_screened(*engine_, 0));
 }
 
@@ -142,6 +149,7 @@ void GdlaExchange<T>::set_Vs(const Blocks& v, double threshold)
         if (gamma_) return gamma_->solver.set_Ws(v, threshold);
     }
     engine_->set_Ws(v, threshold);
+    if (periodic_) periodic_->set_Vs(v, threshold);
 }
 
 template <typename T>
@@ -152,6 +160,7 @@ void GdlaExchange<T>::set_Cs(const Blocks& c, double threshold)
         if (gamma_) return gamma_->solver.set_Cs(c, threshold);
     }
     engine_->set_Cs(c, threshold);
+    if (periodic_) periodic_->set_Cs(c, threshold);
 }
 
 template <typename T>
@@ -223,6 +232,12 @@ bool GdlaExchange<T>::has_derivatives() const
 template <typename T>
 void GdlaExchange<T>::set_derivatives(const std::array<Blocks, 3>& data, bool coulomb, double threshold)
 {
+    if (periodic_)
+    {
+        if (coulomb) periodic_->set_dVs(data, threshold);
+        else periodic_->set_dCs(data, threshold);
+        return;
+    }
     if constexpr (std::is_same<T, double>::value)
     {
         if (!gamma_) throw std::invalid_argument("Gamma derivatives need a Gamma 2D backend");
@@ -252,6 +267,48 @@ void GdlaExchange<T>::add_derivative(const Blocks& inner, const Blocks& outer, d
 #else
     throw std::logic_error("LibGDLA Gamma exchange derivatives unavailable");
 #endif
+}
+
+template <typename T>
+bool GdlaExchange<T>::request_hse_derivatives(bool needed, bool gamma_pairs)
+{
+    const char* request = std::getenv("ABACUS_GDLA_HSE_DERIVATIVES");
+    return needed && !gamma_pairs && request && std::strcmp(request, "1") == 0;
+}
+
+template <typename T>
+void GdlaExchange<T>::set_strain(const Strain& data, bool coulomb, double threshold)
+{
+    if (coulomb) periodic_->set_dVRs(data, threshold);
+    else periodic_->set_dCRs(data, threshold);
+}
+
+template <typename T>
+void GdlaExchange<T>::save_density(const std::string& spin, const Blocks& density)
+{
+    // RI tensors share their buffers. Keep the last unscreened D from each
+    // channel until both derivatives have used it, without a second SCF redistribution.
+    densities_[spin] = density;
+}
+
+template <typename T>
+typename GdlaExchange<T>::Forces GdlaExchange<T>::periodic_force(int spin, double threshold)
+{
+    ModuleBase::timer::Scope timer("GdlaExchange", "periodic_force");
+    const Blocks& density = densities_.at(std::to_string(spin));
+    periodic_->set_Ds(density, threshold);
+    periodic_->cal_force();
+    return std::move(periodic_->force);
+}
+
+template <typename T>
+RI::Tensor<T> GdlaExchange<T>::periodic_stress(int spin, double threshold)
+{
+    ModuleBase::timer::Scope timer("GdlaExchange", "periodic_stress");
+    const Blocks& density = densities_.at(std::to_string(spin));
+    periodic_->set_Ds(density, threshold);
+    periodic_->cal_stress();
+    return std::move(periodic_->stress);
 }
 
 template class GdlaExchange<double>;

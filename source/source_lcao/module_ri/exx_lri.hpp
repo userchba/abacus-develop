@@ -1802,8 +1802,12 @@ void Exx_LRI<Tdata>::initialize_ions(const UnitCell& ucell, bool write_cv, bool 
         }
         const bool gpu = this->info.exx_backend == "gdla_gpu";
         const bool gamma_pairs = this->info.gdla_gamma_pairs;
+        const bool periodic = GdlaExchange<Tdata>::request_hse_derivatives(cal_dCV, gamma_pairs);
         this->gdla_ = std::make_shared<GdlaExchange<Tdata>>(
-            ao, aux, gpu, this->mpi_comm, atoms_pos, latvec, period, gamma_pairs);
+            ao, aux, gpu, this->mpi_comm, atoms_pos, latvec, period, gamma_pairs, periodic);
+        device_gradients = device_gradients || periodic;
+        if (periodic && this->runtime.rank == 0)
+            std::cout << "HSE PeriodicEXX derivatives " << this->info.exx_backend << std::endl;
         if (this->runtime.rank == 0)
             std::cout << (gamma_pairs ? "Gamma 2D exchange backend " : "HSE exchange backend ") << this->info.exx_backend
                       << " compact_gpu=" << this->gdla_->compact() << std::endl;
@@ -2012,7 +2016,10 @@ void Exx_LRI<Tdata>::initialize_ions(const UnitCell& ucell, bool write_cv, bool 
         if (cal_dCV && !device_gradients) this->exx_lri.set_Vs(Vs, V_threshold_short);
         Vs.clear();
         if (device_gradients)
-            this->gdla_->set_derivatives(LRI_CV_Tools::change_order(std::move(dVs)), true, this->info.V_grad_threshold);
+        {
+            const typename GdlaExchange<Tdata>::Gradient fields = LRI_CV_Tools::change_order(std::move(dVs));
+            this->set_gdla_gradients(ucell, fields, true, this->info.V_grad_threshold, this->info.V_grad_R_threshold);
+        }
     }
     else
 #endif
@@ -2132,7 +2139,10 @@ void Exx_LRI<Tdata>::initialize_ions(const UnitCell& ucell, bool write_cv, bool 
         if (cal_dCV && !device_gradients) this->exx_lri.set_Cs(Cs, this->info.C_threshold);
         Cs.clear();
         if (device_gradients)
-            this->gdla_->set_derivatives(LRI_CV_Tools::change_order(std::move(dCs)), false, this->info.C_grad_threshold);
+        {
+            const typename GdlaExchange<Tdata>::Gradient fields = LRI_CV_Tools::change_order(std::move(dCs));
+            this->set_gdla_gradients(ucell, fields, false, this->info.C_grad_threshold, this->info.C_grad_R_threshold);
+        }
     }
     else
 #endif
@@ -2446,27 +2456,6 @@ void Exx_LRI<Tdata>::cal_ewald_coulomb(
 	{
 		LRI_CV_Tools::write_Vs_abf(Vs_full, this->runtime.output_dir + "Vs_full");
 	}
-	// this->exx_lri.set_Vs(std::move(Vs_full), this->info.V_threshold);
-
-	// const std::array<Tcell,Ndim> period_Cs = LRI_CV_Tools::cal_latvec_range<Tcell>(2, ucell,orb_cutoff_);
-	// const std::pair<std::vector<TA>, std::vector<std::vector<std::pair<TA,std::array<Tcell,Ndim>>>>>
-	// 	list_As_Cs = RI::Distribute_Equally::distribute_atoms_periods(this->mpi_comm, atoms, period_Cs, 2, false);
-	// std::pair<std::map<TA,std::map<TAC,RI::Tensor<Tdata>>>,
-	// 		  std::map<TA,std::map<TAC,std::array<RI::Tensor<Tdata>,3>>>>
-	// 	Cs_dCs = this->exx_objs[coulomb_method].cv.cal_Cs_dCs(ucell,
-	// 		list_As_Cs.first, list_As_Cs.second[0],
-	// 		{{"cal_dC",PARAM.inp.cal_force||PARAM.inp.cal_stress},
-	// 		 {"writable_Cws",true},
-	// 		 {"writable_dCws",true},
-	// 		 {"writable_Vws",false},
-	// 		 {"writable_dVws",false}});
-	// Cs = std::get<0>(Cs_dCs);
-	// this->exx_objs[coulomb_method].cv.Cws = LRI_CV_Tools::get_CVws(ucell,Cs);
-	// if(write_cv && GlobalV::MY_RANK==0)
-	// {
-	// 	LRI_CV_Tools::write_Cs_ao(Cs, PARAM.globalv.global_out_dir + "Cs");
-	// }
-	// this->exx_lri.set_Cs(Cs, this->info.C_threshold);
 	ModuleBase::timer::end("Exx_LRI", "cal_ewald_coulomb");
 }
 	#endif
@@ -2718,8 +2707,9 @@ void Exx_LRI<Tdata>::gdla_contract(
     const std::string& suffix)
 {
     ModuleBase::timer::start("Exx_LRI", "gdla_contract");
-    // The derivative contractions need both the spin-resolved density pack and its post-processing copy.
-    if (this->runtime.cal_force || this->runtime.cal_stress)
+    if (this->gdla_->periodic_derivatives())
+        this->gdla_->save_density(suffix, density);
+    else if (this->runtime.cal_force || this->runtime.cal_stress)
         this->exx_lri.set_Ds(density, this->info.dm_threshold, suffix);
     this->exx_lri.Hs = this->gdla_->contract(density, this->info.dm_threshold);
     ModuleBase::timer::end("Exx_LRI", "gdla_contract");
@@ -3063,7 +3053,12 @@ void Exx_LRI<Tdata>::cal_exx_force(const int& nat)
     }
 	for(int is=0; is<this->runtime.nspin; ++is)
 	{
-		this->exx_lri.cal_force({"","",std::to_string(is),"",""});
+#ifdef __GDLA
+        if (this->gdla_ && this->gdla_->periodic_derivatives())
+            this->exx_lri.force = this->gdla_->periodic_force(is, this->info.dm_threshold);
+        else
+#endif
+            this->exx_lri.cal_force({"","",std::to_string(is),"",""});
 		for(std::size_t idim=0; idim<Ndim; ++idim) {
 			for(const auto &force_item : this->exx_lri.force[idim]) {
 				this->force_exx(force_item.first, idim) += std::real(force_item.second);
@@ -3093,7 +3088,12 @@ void Exx_LRI<Tdata>::cal_exx_stress(const double& omega, const double& lat0)
     }
 	for(int is=0; is<this->runtime.nspin; ++is)
 	{
-		this->exx_lri.cal_stress({"","",std::to_string(is),"",""});
+#ifdef __GDLA
+        if (this->gdla_ && this->gdla_->periodic_derivatives())
+            this->exx_lri.stress = this->gdla_->periodic_stress(is, this->info.dm_threshold);
+        else
+#endif
+            this->exx_lri.cal_stress({"","",std::to_string(is),"",""});
 		for(std::size_t idim0=0; idim0<Ndim; ++idim0) {
 			for(std::size_t idim1=0; idim1<Ndim; ++idim1) {
 				this->stress_exx(idim0,idim1) += std::real(this->exx_lri.stress(idim0,idim1));

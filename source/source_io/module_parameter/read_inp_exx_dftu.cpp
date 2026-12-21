@@ -886,7 +886,7 @@ Use the same scheme for consistent SCF and NSCF bands. A source configuration mi
         item.annotation = "LCAO exchange contraction backend";
         item.category = "Exact Exchange (LCAO)";
         item.type = "String";
-        item.description = "Choose libri, gdla_cpu or gdla_gpu. GDLA requires ENABLE_GDLA and standard RI screening. Supports energy-only HSE SCF or real Gamma PBE0 KS-LR with Spencer correction, symmetry -1 and optional forces. Standalone PBE0 LR supports NSCF excitation energies and derivatives. KS and LR exchange use GDLA. The standalone two-spin LR exchange derivatives can use a GDLA device build with ABACUS_LR_GDLA_FORCE=1. Other exchange force derivatives use LibRI.";
+        item.description = "Choose libri, gdla_cpu or gdla_gpu. GDLA requires ENABLE_GDLA and standard RI screening. For HSE SCF, forces and stress require nspin 1 or 2. Use ABACUS_GDLA_HSE_DERIVATIVES=1 for PeriodicEXX derivatives. LibRI computes them by default. Also supports real Gamma PBE0 KS-LR with Spencer correction, symmetry -1 and optional forces. Standalone PBE0 LR supports NSCF excitation energies and derivatives. KS and LR exchange use GDLA. The standalone two-spin LR exchange derivatives can use a GDLA device build with ABACUS_LR_GDLA_FORCE=1. Other exchange force derivatives use LibRI.";
         item.default_value = "libri";
         item.unit = "";
         read_sync_string(input.exx_backend);
@@ -898,18 +898,17 @@ Use the same scheme for consistent SCF and NSCF bands. A source configuration mi
 #ifndef __GDLA
             ModuleBase::WARNING_QUIT("ReadInput", "GDLA exchange requires ENABLE_GDLA=ON");
 #endif
-            const bool hse = in.dft_functional == "hse" && !in.cal_force && in.esolver_type == "ksdft" && in.calculation == "scf";
+            const bool hse = in.dft_functional == "hse" && in.esolver_type == "ksdft" && in.calculation == "scf"
+                             && (!(in.cal_force || in.cal_stress) || in.nspin == 1 || in.nspin == 2);
             const bool coupled = in.esolver_type == "ks-lr" && in.calculation == "scf";
             const bool standalone = in.esolver_type == "lr" && in.calculation == "nscf"
                                     && (in.lr_solver != "spectrum" || in.cal_force) && in.ri_hartree_benchmark == "none";
-            const bool lr = (coupled || standalone) && in.dft_functional == "pbe0" && in.xc_kernel == "pbe0"
+            const bool lr = (coupled || standalone) && !in.cal_stress && in.dft_functional == "pbe0" && in.xc_kernel == "pbe0"
                             && in.gamma_only && in.exx_real_number == "1" && in.symmetry == "-1"
                             && in.exx_singularity_correction == "spencer" && (in.nspin == 1 || in.nspin == 2);
-            if (in.basis_type != "lcao" || !(hse || lr) || in.cal_stress || in.rpa
+            if (in.basis_type != "lcao" || !(hse || lr) || in.rpa
                 || in.exx_vcd_threshold > 0 || in.exx_rotate_abfs || in.out_sternheimer_librpa)
-            {
-                ModuleBase::WARNING_QUIT("ReadInput", "GDLA requires LCAO HSE energy-only SCF or real Gamma PBE0 KS-LR or standalone LR (Spencer, symmetry -1), standard RI screening and no stress");
-            }
+                ModuleBase::WARNING_QUIT("ReadInput", "GDLA requires LCAO HSE SCF (forces and stress require nspin 1 or 2) or real Gamma PBE0 KS-LR or standalone LR (Spencer, symmetry -1, no stress), with standard RI screening");
         };
         this->add_item(item);
     }

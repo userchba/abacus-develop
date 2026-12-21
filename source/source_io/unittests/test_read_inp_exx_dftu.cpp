@@ -31,6 +31,69 @@ static void expect_rejected(const ModuleIO::Input_Item &item, const Parameter &p
     EXPECT_THAT(output, testing::HasSubstr(message));
 }
 
+TEST(GdlaExxInput, HseDerivatives)
+{
+    ModuleIO::ReadInput reader(0);
+    Parameter param;
+    Input_para &input = TestParameters::input(param);
+    using Items = std::vector<std::pair<std::string, ModuleIO::Input_Item>>;
+    Items items = reader.get_input_lists();
+    Items::iterator it = std::find_if(
+        items.begin(), items.end(),
+        [](const Items::value_type &entry) { return entry.first == "exx_backend"; });
+    ASSERT_NE(it, items.end());
+    const ModuleIO::Input_Item &item = it->second;
+    input.basis_type = "lcao";
+    input.dft_functional = "hse";
+    input.cal_force = true;
+    input.cal_stress = true;
+    input.nspin = 2;
+    ASSERT_EQ(input.exx_backend, "libri");
+    item.check_value(item, param);
+    input.exx_backend = "gdla_gpu";
+#ifndef __GDLA
+    expect_rejected(item, param, "GDLA exchange requires ENABLE_GDLA=ON");
+#else
+    for (const std::string backend : {"gdla_cpu", "gdla_gpu"})
+    {
+        input.exx_backend = backend;
+        for (const int spins : {1, 2})
+        {
+            input.nspin = spins;
+            for (const bool force : {false, true})
+            {
+                input.cal_force = force;
+                for (const bool stress : {false, true})
+                {
+                    input.cal_stress = stress;
+                    item.check_value(item, param);
+                }
+            }
+        }
+    }
+    input.nspin = 4;
+    expect_rejected(item, param, "forces and stress require nspin 1 or 2");
+    input.cal_force = false;
+    input.cal_stress = false;
+    item.check_value(item, param);
+    input.nspin = 2;
+    input.exx_rotate_abfs = true;
+    expect_rejected(item, param, "standard RI screening");
+    input.exx_rotate_abfs = false;
+    input.esolver_type = "ks-lr";
+    input.dft_functional = "pbe0";
+    input.xc_kernel = "pbe0";
+    input.gamma_only = true;
+    input.exx_real_number = "1";
+    input.symmetry = "-1";
+    input.exx_singularity_correction = "spencer";
+    input.cal_force = true;
+    item.check_value(item, param);
+    input.cal_stress = true;
+    expect_rejected(item, param, "no stress");
+#endif
+}
+
 TEST(DeviceExxInput, SelectionAndValidation)
 {
     ModuleIO::ReadInput readinput(0);
