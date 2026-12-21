@@ -10,6 +10,7 @@
 #include "source_cell/module_neighbor/sltk_grid_driver.h"
 #include "source_cell/unitcell.h"
 #include "source_hamilt/module_hcontainer/hcontainer.h"
+#include "source_hamilt/module_hcontainer/gamma_transfer.h"
 #include "unitcell_info.h"
 #include <memory>
 #include <vector>
@@ -40,6 +41,16 @@ class GintInfo
   private:
     std::shared_ptr<HipGrid::Plan> hip_grid_;
     bool hip_grid_checked_ = false;
+
+  public:
+#endif
+#ifdef __MPI
+    hamilt::GammaTransfer* transfer_plan(bool scatter) const;
+
+  private:
+    mutable int plan_enabled_ = -1;
+    mutable hamilt::GammaTransfer gather_;
+    mutable hamilt::GammaTransfer scatter_;
 
   public:
 #endif

@@ -35,6 +35,7 @@ if(ENABLE_LCAO)
     LIBS parameter psi base device
     SOURCES test_transfer.cpp
             ../func_transfer.cpp
+            ../gamma_transfer.cpp
             ../base_matrix.cpp
             ../hcontainer.cpp
             ../atom_pair.cpp

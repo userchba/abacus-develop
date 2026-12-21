@@ -117,6 +117,30 @@ still include host work. Look for the analytic derivative message and
 the `GdlaExchange add_derivative` timer. A request with an older GDLA
 build fails explicitly. Coupled KS-LR forces keep their original path.
 
+When the linked LibGDLA also provides `GDLA_HAS_GAMMA_EXCHANGE_GRADIENT`,
+the standalone force path requests all three Cartesian components together.
+LibGDLA checks workspace across ranks and can use individual components
+when memory is tight. With a version supporting `GDLA_GAMMA_CACHE_C=1`,
+enable this option before launch to retain fixed coefficient panels on
+the DCUs for repeated atom-pair response calls. Verify the active paths
+with `GDLA_DENSE22_AUDIT=1` on stderr. Rebuild ABACUS against the matching
+LibGDLA headers and library after changing the solver implementation.
+
+### Real Gamma grid redistribution
+
+For MPI runs with two spins and `gamma_only 1`, set
+`ABACUS_GINT_GAMMA_PLAN=1` to reuse the mapping between real FP64 grid
+matrices and the distributed orbital layout. The density gather overwrites
+grid values. Local-potential contributions are added to the existing
+Hamiltonian in rank order. Both directions exchange new values on every
+call. Ranks without a local grid must participate. A layout change on any
+rank triggers a collective rebuild, while unsupported layouts use the
+general transfer. The plan keeps host buffers and a grid index per value
+for each direction, capped at 64 Mi elements per buffer. Check
+`dm_2d_to_gint`, `hr_gint_to_hR` and, when above the timer reporting
+threshold, `gamma_gather`, `gamma_scatter_add` and `build_gamma_transfer`.
+Leave the option unset for the original transfers.
+
 ### Real Gamma force integration
 
 For two-spin FP64 calculations with `device gpu`, `ABACUS_HIP_GINT=1`

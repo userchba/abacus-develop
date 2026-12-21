@@ -12,6 +12,22 @@
 namespace ModuleGint
 {
 
+namespace
+{
+void add_potential(const GintInfo& info, const HContainer<double>& grid, HContainer<double>& result)
+{
+#ifdef __MPI
+    hamilt::GammaTransfer* plan = info.transfer_plan(true);
+    if (plan)
+    {
+        ModuleBase::timer::Scope timer("Gint", "hr_gint_to_hR");
+        if (plan->scatter_add(grid, result)) return;
+    }
+#endif
+    hr_gint_to_hR(grid, result);
+}
+} // namespace
+
 void Gint_vl::cal_gint()
 {
     ModuleBase::TITLE("Gint", "cal_gint_vl");
@@ -29,7 +45,7 @@ void Gint_vl::cal_gint()
             auto hr = gint_info_->get_hr<double>();
             HipGrid::potential(*grid, vr_eff_, dr3_, hr.get_wrapper());
             compose_hr_gint(hr);
-            hr_gint_to_hR(hr, *hR_);
+            add_potential(*gint_info_, hr, *hR_);
             break;
         }
 #endif
@@ -97,7 +113,7 @@ void Gint_vl::cal_gint_impl_()
     }
 
     compose_hr_gint(hr_gint);
-    hr_gint_to_hR(hr_gint, *hR_);
+    add_potential(*gint_info_, hr_gint, *hR_);
 }
 
 } // namespace ModuleGint

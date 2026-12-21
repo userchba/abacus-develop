@@ -1,5 +1,8 @@
 #include "gint_info.h"
 #include "gint_type.h"
+#include "source_base/parallel_common.h"
+#include <cstdlib>
+#include <cstring>
 #include "source_base/memory_recorder.h"
 #include "source_base/timer.h"
 #include "source_cell/cal_nelec_nband.h"
@@ -9,6 +12,20 @@
 
 namespace ModuleGint
 {
+
+#ifdef __MPI
+hamilt::GammaTransfer* GintInfo::transfer_plan(bool scatter) const
+{
+    if (plan_enabled_ < 0)
+    {
+        const char* value = std::getenv("ABACUS_GINT_GAMMA_PLAN");
+        plan_enabled_ = gamma_only_ && nspin_ == 2 && value && std::strcmp(value, "1") == 0;
+        Parallel_Common::bcast_int(plan_enabled_);
+    }
+    if (!plan_enabled_) return nullptr;
+    return scatter ? &scatter_ : &gather_;
+}
+#endif
 
 GintInfo::GintInfo(
     int nbx,

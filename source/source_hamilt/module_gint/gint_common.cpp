@@ -268,10 +268,14 @@ void merge_hr_part_to_hR(
     return;
 }
 
-// C++11-compatible helpers for dm_2d_to_gint:
-// SFINAE (enable_if) to select same-type vs cross-type code paths at compile time.
+#ifdef __MPI
+void gather_dm(const HContainer<double>& src, HContainer<double>& dst, const GintInfo& info)
+{
+    hamilt::GammaTransfer* plan = info.transfer_plan(false);
+    if (!plan || !plan->gather(src, dst)) hamilt::transferParallels2Serials(src, &dst);
+}
+#endif
 
-// Same-type path (TGint == TDM): transfer directly
 template <typename TGint, typename TDM>
 typename std::enable_if<std::is_same<TGint, TDM>::value>::type gather_dm(
     const HContainer<TDM> &dm_src, HContainer<TGint> &dm_dst, const GintInfo & /*gint_info*/)
@@ -284,7 +288,6 @@ typename std::enable_if<std::is_same<TGint, TDM>::value>::type gather_dm(
 #endif
 }
 
-// Cross-type path (TGint != TDM): gather into a temp of TDM, then cast
 template <typename TGint, typename TDM>
 typename std::enable_if<!std::is_same<TGint, TDM>::value>::type gather_dm(
     const HContainer<TDM> &dm_src, HContainer<TGint> &dm_dst, const GintInfo &gint_info)
@@ -299,8 +302,6 @@ typename std::enable_if<!std::is_same<TGint, TDM>::value>::type gather_dm(
     cast_hcontainer_values(dm_tmp, dm_dst);
 }
 
-// gint_info should not have been a parameter, but it was added to initialize dm_gint_full
-// In the future, we might try to remove the gint_info parameter
 template <typename TGint, typename TDM>
 void dm_2d_to_gint(
     const GintInfo &gint_info, const std::vector<HContainer<TDM> *> &dm, std::vector<HContainer<TGint>> &dm_gint)
@@ -310,8 +311,7 @@ void dm_2d_to_gint(
 
     if (gint_info.get_nspin() != 4)
     {
-        // dm_gint.size() usually equals to the configured nspin,
-        // but there is exception within source_lcao/module_lr
+        // LR may request a single spin channel.
         for (int is = 0; is < dm_gint.size(); is++)
         {
             gather_dm(*dm[is], dm_gint[is], gint_info);

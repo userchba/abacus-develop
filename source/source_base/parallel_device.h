@@ -37,6 +37,8 @@ void gatherv_data(const float* sendbuf, int sendcount, float* recvbuf, const int
 void gatherv_data(const std::complex<float>* sendbuf, int sendcount, std::complex<float>* recvbuf, const int* recvcounts, const int* displs, MPI_Comm& comm);
 
 //! Exchange packed host buffers with a separate count for each peer.
+void alltoallv_data(const double* sendbuf, const int* sendcounts, const int* senddispls,
+                    double* recvbuf, const int* recvcounts, const int* recvdispls, const MPI_Comm& comm);
 void alltoallv_data(const std::complex<double>* sendbuf, const int* sendcounts, const int* senddispls,
                     std::complex<double>* recvbuf, const int* recvcounts, const int* recvdispls, const MPI_Comm& comm);
 void alltoallv_data(const std::complex<float>* sendbuf, const int* sendcounts, const int* senddispls,

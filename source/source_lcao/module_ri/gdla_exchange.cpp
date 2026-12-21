@@ -26,13 +26,28 @@ class GammaDerivatives : public gdla::contractions::GW
         const Tiles& c = field("Cs_");
         const Tiles& w = field("Ws_");
         std::vector<double> local(3 * atoms);
+        std::array<std::map<int, double>, 3> force;
+#if defined(GDLA_HAS_GAMMA_EXCHANGE_GRADIENT) && GDLA_HAS_GAMMA_EXCHANGE_GRADIENT
+        std::array<const Tiles*, 3> dc;
+        std::array<const Tiles*, 3> dw;
         for (int k = 0; k < 3; ++k)
         {
-            std::map<int, double> force;
+            dc[k] = &field("Cs_d" + std::to_string(k));
+            dw[k] = &field("Ws_d" + std::to_string(k));
+        }
+        gdla::contractions::detail::Pair2D::exchange_gradient_device(*grid_, ao_, aux_, c, w, dc, dw, g, ext, force);
+#else
+        for (int k = 0; k < 3; ++k)
+        {
             const Tiles& dc = field("Cs_d" + std::to_string(k));
             const Tiles& dw = field("Ws_d" + std::to_string(k));
-            gdla::contractions::detail::Pair2D::exchange_derivative_device(*grid_, ao_, aux_, c, w, dc, dw, g, ext, force);
-            for (const std::pair<const int, double>& f : force)
+            gdla::contractions::detail::Pair2D::exchange_derivative_device(
+                *grid_, ao_, aux_, c, w, dc, dw, g, ext, force[k]);
+        }
+#endif
+        for (int k = 0; k < 3; ++k)
+        {
+            for (const std::pair<const int, double>& f : force[k])
             {
                 local.at(3 * f.first + k) = f.second;
             }

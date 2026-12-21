@@ -2,6 +2,7 @@
 #include "source_lcao/module_ri/gamma_coulomb.h"
 #include "source_lcao/module_lr/gamma_pair_projection.h"
 #include "source_base/parallel_global.h"
+#include "source_base/parallel_reduce.h"
 #include <cmath>
 #include <complex>
 #include <iostream>
@@ -150,6 +151,55 @@ void check_gamma_derivative(int rank)
             density[i][{j, Cell{}}].ptr()[0] = i + 1.;
             dv[1][i][{j, Cell{}}] = RI::Tensor<double>({1, 1});
             dv[1][i][{j, Cell{}}].ptr()[0] = i == 0 ? 3. : -3.;
+        }
+    }
+    engine.set_Cs(c, 0.);
+    engine.set_Vs(v, 0.);
+    // Warm the optional C panel cache, change only W, then replace C.
+    // Rebuild C through its setter so all panel orientations are invalidated.
+    for (int step = 0; step < 3; ++step)
+    {
+        if (step == 1)
+        {
+            if (rank == 0)
+            {
+                for (int i = 0; i < 2; ++i) v[i][{1 - i, Cell{}}].ptr()[0] = 3.;
+            }
+            engine.set_Vs(v, 0.);
+        }
+        if (step == 2)
+        {
+            if (rank == 0)
+            {
+                for (int i = 0; i < 2; ++i) c[i][{i, Cell{}}].ptr()[0] = 1.;
+            }
+            engine.set_Cs(c, 0.);
+        }
+        const Blocks h = engine.contract(density, 0.);
+        double actual[2] = {};
+        for (int i = 0; i < 2; ++i)
+        {
+            if (h.count(i) && h.at(i).count({1 - i, Cell{}}))
+            {
+                actual[i] = h.at(i).at({1 - i, Cell{}}).ptr()[0];
+            }
+        }
+        Parallel_Reduce::reduce_all(actual, 2);
+        const double scale[3] = {2., 3., 12.};
+        for (int i = 0; i < 2; ++i)
+        {
+            if (!(std::abs(actual[i] - (i + 1) * scale[step]) < 1.e-11))
+            {
+                throw std::runtime_error("Stale Gamma coefficients or weights");
+            }
+        }
+    }
+    if (rank == 0)
+    {
+        for (int i = 0; i < 2; ++i)
+        {
+            c[i][{i, Cell{}}].ptr()[0] = 0.5;
+            v[i][{1 - i, Cell{}}].ptr()[0] = 2.;
         }
     }
     engine.set_Cs(c, 0.);

@@ -10,6 +10,7 @@ if(ENABLE_LCAO)
     read_hcontainer.cpp
     func_folding.cpp
     transfer.cpp
+    gamma_transfer.cpp
     func_transfer.cpp)
 
   add_library(hcontainer OBJECT ${objects})

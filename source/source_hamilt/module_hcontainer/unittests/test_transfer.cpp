@@ -2,6 +2,7 @@
 #include "source_base/basis_flattened_indexing.h"
 #include "source_base/element_basis_index.h"
 #include "source_hamilt/module_hcontainer/hcontainer.h"
+#include "source_hamilt/module_hcontainer/gamma_transfer.h"
 #include "source_hamilt/module_hcontainer/transfer.h"
 #include "tmp_mocks.h"
 #include "gtest/gtest.h"
@@ -16,14 +17,12 @@
 // modify test_size to test different size of unitcell
 int test_size = 2;
 int test_nw = 10;
-
 class TransferTest : public ::testing::Test
 {
   protected:
     void SetUp() override
     {
 #ifdef __MPI
-        // MPI parallel settings
         MPI_Comm_size(MPI_COMM_WORLD, &dsize);
         MPI_Comm_rank(MPI_COMM_WORLD, &my_rank);
 #endif
@@ -45,7 +44,6 @@ class TransferTest : public ::testing::Test
         ucell.atoms[0].nw = test_nw;
         ucell.set_iat2iwt(1);
         init_parav();
-        // set up a HContainer with ucell
         HR_para = new hamilt::HContainer<double>(ucell, paraV);
     }
 
@@ -81,14 +79,11 @@ class TransferTest : public ::testing::Test
 
 TEST_F(TransferTest, serialToPara)
 {
-// get rank of process
 #ifdef __MPI
 
     hamilt::HContainer<double> *HR_serial = nullptr;
 
-    // initialize HR_serial
     std::chrono::high_resolution_clock::time_point start_time = std::chrono::high_resolution_clock::now();
-    // if the master process, calculate the value of HR_serial and send to other processes
     if (my_rank == 0)
     {
         HR_serial = new hamilt::HContainer<double>(ucell);
@@ -100,7 +95,6 @@ TEST_F(TransferTest, serialToPara)
             hamilt::AtomPair<double> &atom_pair = HR_serial->get_atom_pair(i);
             int atom_i = atom_pair.get_atom_i();
             int atom_j = atom_pair.get_atom_j();
-            // lambda function to calculate value of array: (atom_i*test_size+atom_j+k)*test_nw + l
             auto value = [&](int k, int l) -> double
             { return ((double(atom_i * test_nw + k) * test_size + atom_j) * test_nw + l); };
             double *data = atom_pair.get_pointer(0);
@@ -124,7 +118,6 @@ TEST_F(TransferTest, serialToPara)
         std::chrono::duration_cast<std::chrono::duration<double>>(end_time - start_time);
 
     start_time = std::chrono::high_resolution_clock::now();
-    // check data in HR_para
 #ifdef _OPENMP
 #pragma omp parallel for
 #endif
@@ -133,7 +126,6 @@ TEST_F(TransferTest, serialToPara)
         hamilt::AtomPair<double> &atom_pair = HR_para->get_atom_pair(i);
         int atom_i = atom_pair.get_atom_i();
         int atom_j = atom_pair.get_atom_j();
-        // lambda function to calculate value of array: (atom_i*test_size+atom_j+k)*test_nw + l
         auto value = [&](int k, int l) -> double
         { return ((double(atom_i * test_nw + k) * test_size + atom_j) * test_nw + l); };
         double *data = atom_pair.get_pointer(0);
@@ -250,13 +242,11 @@ TEST_F(TransferTest, BasisFlattenedLayoutMatchesParallelOrbitals)
 
 TEST_F(TransferTest, paraToSerial)
 {
-    // get rank of process
 #ifdef __MPI
 
     hamilt::HContainer<double> *HR_serial = nullptr;
 
     std::chrono::high_resolution_clock::time_point start_time = std::chrono::high_resolution_clock::now();
-    // initialize HR_para
 #ifdef _OPENMP
 #pragma omp parallel for
 #endif
@@ -265,7 +255,6 @@ TEST_F(TransferTest, paraToSerial)
         hamilt::AtomPair<double> &atom_pair = HR_para->get_atom_pair(i);
         int atom_i = atom_pair.get_atom_i();
         int atom_j = atom_pair.get_atom_j();
-        // lambda function to calculate value of array: (atom_i*test_size+atom_j+k)*test_nw + l
         auto value = [&](int k, int l) -> double
         { return (((atom_i * test_nw + k) * test_size + atom_j) * test_nw + l); };
         double *data = atom_pair.get_pointer(0);
@@ -281,8 +270,6 @@ TEST_F(TransferTest, paraToSerial)
         }
     }
 
-    // initialize HR_serial
-    // if the master process, calculate the value of HR_serial and send to other processes
     if (my_rank == 0)
     {
         HR_serial = new hamilt::HContainer<double>(ucell);
@@ -308,7 +295,6 @@ TEST_F(TransferTest, paraToSerial)
             hamilt::AtomPair<double> &atom_pair = HR_serial->get_atom_pair(i);
             int atom_i = atom_pair.get_atom_i();
             int atom_j = atom_pair.get_atom_j();
-            // lambda function to calculate value of array: (atom_i*test_size+atom_j+k)*test_nw + l
             auto value = [&](int k, int l) -> double
             { return (((atom_i * test_nw + k) * test_size + atom_j) * test_nw + l); };
             double *data = atom_pair.get_pointer(0);
@@ -351,7 +337,6 @@ TEST_F(TransferTest, paraToSerial)
             hamilt::AtomPair<double> &atom_pair = HR_serial2->get_atom_pair(i);
             int atom_i = atom_pair.get_atom_i();
             int atom_j = atom_pair.get_atom_j();
-            // lambda function to calculate value of array: (atom_i*test_size+atom_j+k)*test_nw + l
             auto value = [&](int k, int l) -> double
             { return (((atom_i * test_nw + k) * test_size + atom_j) * test_nw + l); };
             double *data = atom_pair.get_pointer(0);
@@ -369,14 +354,37 @@ TEST_F(TransferTest, paraToSerial)
 #endif
 }
 
+#ifdef __MPI
+TEST_F(TransferTest, GammaPlanRebindsBuffersAndRebuildsCollectively)
+{
+    hamilt::GammaTransfer plan;
+    for (int step = 0; step < 3; ++step)
+    {
+        const bool empty = step == 2 && my_rank == 0;
+        hamilt::HContainer<double> grid = empty ? hamilt::HContainer<double>(ucell.nat)
+                                               : hamilt::HContainer<double>(ucell);
+        hamilt::HContainer<double> ref(grid);
+        for (size_t i = 0; i < HR_para->get_nnr(); ++i) HR_para->get_wrapper()[i] = i + 1.25 * step + my_rank;
+        hamilt::transferParallels2Serials(*HR_para, &ref);
+        ASSERT_TRUE(plan.gather(*HR_para, grid));
+        for (size_t i = 0; i < grid.get_nnr(); ++i) EXPECT_EQ(grid.get_wrapper()[i], ref.get_wrapper()[i]);
+        hamilt::HContainer<double> expected(*HR_para);
+        expected.add(*HR_para);
+        hamilt::transferSerials2Parallels(ref, &expected);
+        ASSERT_TRUE(plan.scatter_add(grid, *HR_para));
+        for (size_t i = 0; i < expected.get_nnr(); ++i)
+        {
+            EXPECT_EQ(HR_para->get_wrapper()[i], expected.get_wrapper()[i]);
+        }
+    }
+}
+#endif
+
 TEST_F(TransferTest, serialAllToParaAll)
 {
-// get rank of process
 #ifdef __MPI
 
-    // initialize HR_serial
     std::chrono::high_resolution_clock::time_point start_time = std::chrono::high_resolution_clock::now();
-    // for each process, calculate the value of HR_serial and send to other processes
     hamilt::HContainer<double> HR_serial(ucell);
 #ifdef _OPENMP
 #pragma omp parallel for
@@ -386,7 +394,6 @@ TEST_F(TransferTest, serialAllToParaAll)
         hamilt::AtomPair<double> &atom_pair = HR_serial.get_atom_pair(i);
         int atom_i = atom_pair.get_atom_i();
         int atom_j = atom_pair.get_atom_j();
-        // lambda function to calculate value of array: (atom_i*test_size+atom_j+k)*test_nw + l
         auto value = [&](int k, int l) -> double
         { return ((double(atom_i * test_nw + k) * test_size + atom_j) * test_nw + l); };
         double *data = atom_pair.get_pointer(0);
@@ -409,7 +416,6 @@ TEST_F(TransferTest, serialAllToParaAll)
         std::chrono::duration_cast<std::chrono::duration<double>>(end_time - start_time);
 
     start_time = std::chrono::high_resolution_clock::now();
-    // check data in HR_para
 #ifdef _OPENMP
 #pragma omp parallel for
 #endif
@@ -418,7 +424,6 @@ TEST_F(TransferTest, serialAllToParaAll)
         hamilt::AtomPair<double> &atom_pair = HR_para->get_atom_pair(i);
         int atom_i = atom_pair.get_atom_i();
         int atom_j = atom_pair.get_atom_j();
-        // lambda function to calculate value of array: (atom_i*test_size+atom_j+k)*test_nw + l
         auto value = [&](int k, int l) -> double
         { return ((double(atom_i * test_nw + k) * test_size + atom_j) * test_nw + l) * dsize; };
         double *data = atom_pair.get_pointer(0);
@@ -445,11 +450,8 @@ TEST_F(TransferTest, serialAllToParaAll)
 
 TEST_F(TransferTest, paraAllToserialAll)
 {
-// get rank of process
 #ifdef __MPI
     std::chrono::high_resolution_clock::time_point start_time = std::chrono::high_resolution_clock::now();
-    // for each process, calculate the value of HR_para and send to other processes
-    // initialize HR_para
 #ifdef _OPENMP
 #pragma omp parallel for
 #endif
@@ -458,7 +460,6 @@ TEST_F(TransferTest, paraAllToserialAll)
         hamilt::AtomPair<double> &atom_pair = HR_para->get_atom_pair(i);
         int atom_i = atom_pair.get_atom_i();
         int atom_j = atom_pair.get_atom_j();
-        // lambda function to calculate value of array: (atom_i*test_size+atom_j+k)*test_nw + l
         auto value = [&](int k, int l) -> double
         { return ((double(atom_i * test_nw + k) * test_size + atom_j) * test_nw + l); };
         double *data = atom_pair.get_pointer(0);
@@ -495,7 +496,6 @@ TEST_F(TransferTest, paraAllToserialAll)
         hamilt::AtomPair<double> &atom_pair = HR_serial.get_atom_pair(i);
         int atom_i = atom_pair.get_atom_i();
         int atom_j = atom_pair.get_atom_j();
-        // lambda function to calculate value of array: (atom_i*test_size+atom_j+k)*test_nw + l
         auto value = [&](int k, int l) -> double
         { return ((double(atom_i * test_nw + k) * test_size + atom_j) * test_nw + l); };
         double *data = atom_pair.get_pointer(0);
