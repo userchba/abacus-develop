@@ -548,7 +548,9 @@ Only effective for `lin_solver=gmres`; ignored otherwise.)";
         Input_Item item("td_propagator");
         item.domain.set_choices({"0", "1", "2", "3"});
         item.domain.add_requirement("esolver_type==tddft and basis_type==pw", "td_propagator in [0, 2]");
-        item.domain.add_requirement("esolver_type==tddft and basis_type==lcao and device==gpu", "td_propagator==0");
+        item.domain.add_requirement(
+            "esolver_type==tddft and basis_type==lcao and device==gpu and td_la_backend==default",
+            "td_propagator==0");
         item.annotation = "method of propagator";
         item.category = "Real-Time TDDFT (Common)";
         item.type = "Integer";
@@ -564,7 +566,7 @@ For a nonorthogonal LCAO basis:
 * `2`: Enforced time-reversal symmetry (ETRS), $U(t+\Delta t,t)=\exp\left[-\mathrm{i}S^{-1}H(t+\Delta t)\Delta t/2\right]\exp\left[-\mathrm{i}S^{-1}H(t)\Delta t/2\right]$. Each exponential uses the fourth-order Taylor approximation from method `1` with a half time step.
 * `3`: Crank-Nicolson, $\left[S+\mathrm{i}H\Delta t/2\right]\psi(t+\Delta t)=\left[S-\mathrm{i}H\Delta t/2\right]\psi(t)$. The linear system is solved directly.
 
-[NOTE] PW supports methods `0` and `2` on CPU and GPU. LCAO supports methods `0` through `3` on CPU and only method `0` on GPU.)";
+[NOTE] PW supports methods `0` and `2` on CPU and GPU. LCAO supports methods `0` through `3` on CPU. On GPU, LCAO supports only method `0` with `td_la_backend=default` and all four methods with `td_la_backend=ddla`.)";
         item.default_value = "0";
         item.unit = "";
         item.set_availability("esolver_type==tddft");
