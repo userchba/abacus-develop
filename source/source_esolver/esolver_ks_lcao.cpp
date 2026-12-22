@@ -242,31 +242,14 @@ void ESolver_KS_LCAO<TK, TR>::before_scf(UnitCell &ucell, const int istep, const
     // 9) set the XC type before the first XC calculation in elecstate::init_scf, Peize Lin add 2016-12-03
     this->exx_nao.before_scf(ucell, this->kv, orb_, this->pv, this->p_chgmix, istep, *this->inp_, this->exx_info_);
 
-    // 10) initialize DM(R) with the sparsity pattern of H(R)
+    // 10) initialize DM(R) with the sparsity pattern of H(R), without the cells only exact exchange needs
     hamilt::HamiltLCAO<TK, TR>* hamilt_lcao = dynamic_cast<hamilt::HamiltLCAO<TK, TR> *>(this->p_hamilt);
 
     if (!hamilt_lcao)
     {
         ModuleBase::WARNING_QUIT("ESolver_KS_LCAO::before_scf", "p_hamilt does not exist");
     }
-    // H(R) also holds the exact-exchange cells of the whole Born-von Karman supercell, while the SCF
-    // uses D(R) only within the orbital range of the other terms (density, mixing; exact exchange
-    // takes D(k)). Keep that range unless D(R) is written out, read in, propagated, or used for
-    // forces and stresses.
-    const std::vector<int>& orbital_ijr = hamilt_lcao->get_orbital_ijr();
-    const bool dmr_out = this->inp_->out_dmr[0];
-    const bool dmr_in = this->inp_->init_chg == "dm" || this->inp_->init_chg == "dm_no_renormalize";
-    const bool dmr_fs = this->inp_->cal_force || this->inp_->cal_stress;
-    if (!orbital_ijr.empty() && !dmr_out && !dmr_in && !dmr_fs && this->inp_->esolver_type != "tddft")
-    {
-        hamilt::HContainer<TR> orbital(hamilt_lcao->getHR()->get_paraV());
-        orbital.insert_ijrs(&orbital_ijr);
-        this->dmat.dm->init_dmr(orbital);
-    }
-    else
-    {
-        this->dmat.dm->init_dmr(*hamilt_lcao->getHR());
-    }
+    LCAO_domain::init_dmr(*this->inp_, *hamilt_lcao, *this->dmat.dm);
 
     // 11) decide the strategy for initializing the charge density and DMR
     if (istep == 0) // at the first SCF step, initialize from files when requested
