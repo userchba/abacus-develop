@@ -8,6 +8,8 @@ if(ENABLE_LCAO)
     big_grid.cpp
     divide_info.cpp
     gint_atom.cpp
+    grid_partition.cpp
+    grid_redistribution.cpp
     gint_info.cpp
     gint.cpp
     gint_vl.cpp

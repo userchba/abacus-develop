@@ -103,6 +103,8 @@ class GintInfo
     int get_nat() const { return ucell_->nat; } // return the number of atoms in the unitcell
     const UnitCell *get_ucell() const { return ucell_; }
     const std::vector<int> &get_ijr_info() const { return ijr_info_; }
+    // Moves fields between the FFT slabs and the local big grids. Null if both are the same.
+    const GridRedistribution *get_redistribution() const { return divide_info_->get_redistribution().get(); }
     int get_local_mgrid_num() const { return localcell_info_->get_mgrids_num(); }
     double get_mgrid_volume() const { return meshgrid_info_->get_volume(); }
     GintPrecision get_exec_precision() const { return exec_precision_; }
@@ -129,6 +131,9 @@ class GintInfo
 
   private:
     GintInfo() = default;
+
+    // number of orbitals within the cutoff of the center of every big grid of the unit cell
+    std::vector<int> count_orbitals_(const ModuleBase::CommunicationDomain &comm) const;
 
     // initialize the atoms
     void init_atoms_(int ntype, const Atom *atoms, const Numerical_Orbital *Phi);

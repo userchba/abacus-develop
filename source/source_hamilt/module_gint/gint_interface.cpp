@@ -8,6 +8,7 @@
 #include "gint_vl_metagga.h"
 #include "gint_vl_mgga_n4.h"
 #include "gint_vl_nspin4.h"
+#include "grid_redistribution.h"
 #include "source_base/timer.h"
 
 #ifdef __CUDA
@@ -23,19 +24,33 @@
 
 namespace ModuleGint
 {
+namespace
+{
+const GridRedistribution *redistribution()
+{
+    return Gint::get_gint_info().get_redistribution();
+}
+
+// One field per spin channel on the FFT slabs.
+std::vector<double *> channels(double **fields, const int nspin)
+{
+    return std::vector<double *>(fields, fields + nspin);
+}
+} // namespace
 
 void cal_gint_vl(const double *vr_eff, HContainer<double> *hR)
 {
+    const BoxInput v(redistribution(), vr_eff);
 #ifdef __CUDA
     if (Gint::get_gint_info().use_gpu())
     {
-        Gint_vl_gpu gint_vl(vr_eff, hR);
+        Gint_vl_gpu gint_vl(v.fields()[0], hR);
         gint_vl.cal_gint();
     }
     else
 #endif
     {
-        Gint_vl gint_vl(vr_eff, hR);
+        Gint_vl gint_vl(v.fields()[0], hR);
         gint_vl.cal_gint();
     }
 }
@@ -43,32 +58,35 @@ void cal_gint_vl(const double *vr_eff, HContainer<double> *hR)
 // nspin == 4 case
 void cal_gint_vl(std::vector<const double *> vr_eff, HContainer<std::complex<double>> *hR)
 {
+    const BoxInput v(redistribution(), vr_eff);
 #ifdef __CUDA
     if (Gint::get_gint_info().use_gpu())
     {
-        Gint_vl_nspin4_gpu gint_vl_nspin4(vr_eff, hR);
+        Gint_vl_nspin4_gpu gint_vl_nspin4(v.fields(), hR);
         gint_vl_nspin4.cal_gint();
     }
     else
 #endif
     {
-        Gint_vl_nspin4 gint_vl_nspin4(vr_eff, hR);
+        Gint_vl_nspin4 gint_vl_nspin4(v.fields(), hR);
         gint_vl_nspin4.cal_gint();
     }
 }
 
-void cal_gint_vl_metagga(const double *vr_eff, const double *vfork, HContainer<double> *hR)
+void cal_gint_vl_metagga(const double *vr_eff, const double *vofk, HContainer<double> *hR)
 {
+    const BoxInput v(redistribution(), vr_eff);
+    const BoxInput tau_v(redistribution(), vofk);
 #ifdef __CUDA
     if (Gint::get_gint_info().use_gpu())
     {
-        Gint_vl_metagga_gpu gint_vl_metagga(vr_eff, vfork, hR);
+        Gint_vl_metagga_gpu gint_vl_metagga(v.fields()[0], tau_v.fields()[0], hR);
         gint_vl_metagga.cal_gint();
     }
     else
 #endif
     {
-        Gint_vl_metagga gint_vl_metagga(vr_eff, vfork, hR);
+        Gint_vl_metagga gint_vl_metagga(v.fields()[0], tau_v.fields()[0], hR);
         gint_vl_metagga.cal_gint();
     }
 }
@@ -77,16 +95,18 @@ void cal_gint_vl_metagga(const double *vr_eff, const double *vfork, HContainer<d
 void cal_gint_vl_metagga(
     std::vector<const double *> vr_eff, std::vector<const double *> vofk, HContainer<std::complex<double>> *hR)
 {
+    const BoxInput v(redistribution(), vr_eff);
+    const BoxInput tau_v(redistribution(), vofk);
 #ifdef __CUDA
     if (Gint::get_gint_info().use_gpu())
     {
-        Gint_vl_metagga_nspin4_gpu gint_vl_metagga_nspin4(vr_eff, vofk, hR);
+        Gint_vl_metagga_nspin4_gpu gint_vl_metagga_nspin4(v.fields(), tau_v.fields(), hR);
         gint_vl_metagga_nspin4.cal_gint();
     }
     else
 #endif
     {
-        Gint_vl_metagga_nspin4 gint_vl_metagga_nspin4(vr_eff, vofk, hR);
+        Gint_vl_metagga_nspin4 gint_vl_metagga_nspin4(v.fields(), tau_v.fields(), hR);
         gint_vl_metagga_nspin4.cal_gint();
     }
 }
@@ -97,18 +117,20 @@ void cal_gint_rho(
     double **rho,
     bool is_dm_symm)
 {
+    BoxOutput<double> out(redistribution(), channels(rho, nspin));
 #ifdef __CUDA
     if (Gint::get_gint_info().use_gpu())
     {
-        Gint_rho_gpu gint_rho(dm_vec, nspin, rho, is_dm_symm);
+        Gint_rho_gpu gint_rho(dm_vec, nspin, out.fields(), is_dm_symm);
         gint_rho.cal_gint();
     }
     else
 #endif
     {
-        Gint_rho gint_rho(dm_vec, nspin, rho, is_dm_symm);
+        Gint_rho gint_rho(dm_vec, nspin, out.fields(), is_dm_symm);
         gint_rho.cal_gint();
     }
+    out.store();
 }
 
 void cal_gint_drho(
@@ -119,24 +141,32 @@ void cal_gint_drho(
     double **drho_z)
 {
     // CPU/fp64 only: set_phi_dphi provides double-precision gradients (no GPU/fp32 path).
-    Gint_drho gint_drho(dm_vec, nspin, drho_x, drho_y, drho_z);
+    BoxOutput<double> out_x(redistribution(), channels(drho_x, nspin));
+    BoxOutput<double> out_y(redistribution(), channels(drho_y, nspin));
+    BoxOutput<double> out_z(redistribution(), channels(drho_z, nspin));
+    Gint_drho gint_drho(dm_vec, nspin, out_x.fields(), out_y.fields(), out_z.fields());
     gint_drho.cal_gint();
+    out_x.store();
+    out_y.store();
+    out_z.store();
 }
 
 void cal_gint_tau(const std::vector<HContainer<double> *> &dm_vec, const int nspin, double **tau)
 {
+    BoxOutput<double> out(redistribution(), channels(tau, nspin));
 #ifdef __CUDA
     if (Gint::get_gint_info().use_gpu())
     {
-        Gint_tau_gpu gint_tau(dm_vec, nspin, tau);
+        Gint_tau_gpu gint_tau(dm_vec, nspin, out.fields());
         gint_tau.cal_gint();
     }
     else
 #endif
     {
-        Gint_tau gint_tau(dm_vec, nspin, tau);
+        Gint_tau gint_tau(dm_vec, nspin, out.fields());
         gint_tau.cal_gint();
     }
+    out.store();
 }
 
 void cal_gint_fvl(
@@ -148,16 +178,17 @@ void cal_gint_fvl(
     ModuleBase::matrix *fvl,
     ModuleBase::matrix *svl)
 {
+    const BoxInput v(redistribution(), vr_eff);
 #ifdef __CUDA
     if (Gint::get_gint_info().use_gpu())
     {
-        Gint_fvl_gpu gint_fvl_gpu(nspin, vr_eff, dm_vec, isforce, isstress, fvl, svl);
+        Gint_fvl_gpu gint_fvl_gpu(nspin, v.fields(), dm_vec, isforce, isstress, fvl, svl);
         gint_fvl_gpu.cal_gint();
     }
     else
 #endif
     {
-        Gint_fvl gint_fvl(nspin, vr_eff, dm_vec, isforce, isstress, fvl, svl);
+        Gint_fvl gint_fvl(nspin, v.fields(), dm_vec, isforce, isstress, fvl, svl);
         gint_fvl.cal_gint();
     }
 }
@@ -172,16 +203,18 @@ void cal_gint_fvl_meta(
     ModuleBase::matrix *fvl,
     ModuleBase::matrix *svl)
 {
+    const BoxInput v(redistribution(), vr_eff);
+    const BoxInput tau_v(redistribution(), vofk);
 #ifdef __CUDA
     if (Gint::get_gint_info().use_gpu())
     {
-        Gint_fvl_meta_gpu gint_fvl_meta(nspin, vr_eff, vofk, dm_vec, isforce, isstress, fvl, svl);
+        Gint_fvl_meta_gpu gint_fvl_meta(nspin, v.fields(), tau_v.fields(), dm_vec, isforce, isstress, fvl, svl);
         gint_fvl_meta.cal_gint();
     }
     else
 #endif
     {
-        Gint_fvl_meta gint_fvl_meta(nspin, vr_eff, vofk, dm_vec, isforce, isstress, fvl, svl);
+        Gint_fvl_meta gint_fvl_meta(nspin, v.fields(), tau_v.fields(), dm_vec, isforce, isstress, fvl, svl);
         gint_fvl_meta.cal_gint();
     }
 }

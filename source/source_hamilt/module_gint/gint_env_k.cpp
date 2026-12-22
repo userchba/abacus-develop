@@ -1,6 +1,7 @@
 #include "gint_env_k.h"
 
 #include "gint_common.h"
+#include "grid_redistribution.h"
 #include "phi_operator.h"
 
 #include <algorithm>
@@ -31,7 +32,17 @@ void Gint_env_k::cal_env_band(const int iband)
     ModuleBase::TITLE("Gint", "cal_gint_env");
     ModuleBase::timer::start("Gint", "cal_gint_env");
     const int local_mgrid_num = gint_info_->get_local_mgrid_num();
-    std::fill(wfc_, wfc_ + npol_ * local_mgrid_num, std::complex<double>(0.0, 0.0));
+    const GridRedistribution *redistribution = gint_info_->get_redistribution();
+    const int slab_mgrid_num = redistribution == nullptr ? local_mgrid_num : redistribution->slab_points();
+    std::vector<std::complex<double> *> components(npol_);
+    for (int ip = 0; ip < npol_; ++ip)
+    {
+        components[ip] = wfc_ + ip * slab_mgrid_num;
+    }
+    // Both spinor components are contiguous on either side.
+    BoxOutput<std::complex<double>> out(redistribution, components);
+    std::complex<double> *wfc = out.fields()[0];
+    std::fill(wfc, wfc + npol_ * local_mgrid_num, std::complex<double>(0.0, 0.0));
     const std::complex<double> *wfc_gint_band = &wfc_gint_[iband * gint_info_->get_lgd()];
 #pragma omp parallel
     {
@@ -50,9 +61,10 @@ void Gint_env_k::cal_env_band(const int iband)
             phi.resize(phi_len);
             phi_op.set_phi(phi.data());
             phi_op.cal_env_k(
-                phi.data(), wfc_gint_band, gint_info_->get_trace_lo(), ik_, npol_, kvec_d_, local_mgrid_num, wfc_);
+                phi.data(), wfc_gint_band, gint_info_->get_trace_lo(), ik_, npol_, kvec_d_, local_mgrid_num, wfc);
         }
     }
+    out.store();
     ModuleBase::timer::end("Gint", "cal_gint_env");
 }
 
