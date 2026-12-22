@@ -386,14 +386,8 @@ if(USE_CUDA)
 endif()
 
 if(USE_ROCM)
-  list(
-    APPEND
-    _abacus_feature_libs
-    hip::host
-
-    hip::hipfft
-    roc::hipblas
-    roc::hipsolver)
+  list(APPEND _abacus_feature_libs hip::host hip::hipfft roc::hipblas
+       roc::hipsolver)
   if(ENABLE_ROCSOLVER_K_BATCH)
     list(APPEND _abacus_feature_libs roc::rocsolver roc::rocblas)
   endif()
@@ -438,7 +432,6 @@ foreach(
         cusolverMp::cusolverMp
         cublasMp::cublasMp
         hip::host
-
         hip::hipfft
         roc::hipblas
         roc::hipsolver)
@@ -755,10 +748,13 @@ endif()
 
 if(USE_ROCM)
   if(ENABLE_LCAO)
-    list(APPEND rocm_lcao_sources source_hamilt/module_gint/kernel/gint_hip.hip.cu
-                                  source_hamilt/module_hcontainer/kernel/fold_hip.hip.cu)
+    list(APPEND rocm_lcao_sources
+         source_hamilt/module_gint/kernel/gint_hip.hip.cu
+         source_hamilt/module_hcontainer/kernel/fold_hip.hip.cu)
   endif()
-  hip_add_library(device_rocm STATIC
+  hip_add_library(
+    device_rocm
+    STATIC
     ${rocm_lcao_sources}
     source_pw/module_pwdft/kernels/cuda/cal_density_real_op.cu
     source_pw/module_pwdft/kernels/cuda/mul_potential_op.cu
@@ -782,13 +778,18 @@ if(USE_ROCM)
     source_estate/kernels/rocm/elecstate_op.hip.cu
     source_base/module_device/rocm/memory_op.hip.cu
     source_pw/module_pwdft/kernels/rocm/force_op.hip.cu
+    source_pw/module_pwdft/kernels/rocm/force_loc_ew_op.hip.cu
+    source_pw/module_pwdft/kernels/rocm/force_npw_op.hip.cu
     source_pw/module_pwdft/kernels/rocm/stress_op.hip.cu
     source_cell/kernels/rocm/wf_op.hip.cu
     source_pw/module_pwdft/kernels/rocm/vnl_op.hip.cu
     source_base/kernels/rocm/math_kernel_op.hip.cu
     source_base/kernels/rocm/math_kernel_op_vec.hip.cu
     source_base/kernels/rocm/math_ylm_op.hip.cu
-    source_hamilt/module_xc/kernels/rocm/xc_functional_op.hip.cu HIPCC_OPTIONS -fno-gpu-rdc --std=c++${CMAKE_CXX_STANDARD})
+    source_hamilt/module_xc/kernels/rocm/xc_functional_op.hip.cu
+    HIPCC_OPTIONS
+    -fno-gpu-rdc
+    --std=c++${CMAKE_CXX_STANDARD})
 endif()
 
 if(USE_DSP)
@@ -803,8 +804,11 @@ endif()
 if(USE_CUDA)
   target_link_libraries(device PRIVATE cusolver cublas cufft)
 elseif(USE_ROCM)
-  target_link_libraries(device PRIVATE device_rocm hip::host
-                                       hip::hipfft roc::hipblas roc::hipsolver)
+  # Some hipSOLVER builds export host LAPACK symbols such as spotrf_.
+  # Resolve these from the selected CPU libraries before loading hipSOLVER.
+  target_link_libraries(
+    device PRIVATE device_rocm hip::host hip::hipfft roc::hipblas
+                   abacus::linalg_libs roc::hipsolver)
 endif()
 
 # base uses symbols from device (memory_op and math_ylm_op).

@@ -12,6 +12,9 @@
 #include "source_hamilt/module_xc/exx_info.h"
 #include "source_basis/module_ao/orb_atomic_lm.h"
 #include "source_base/matrix.h"
+#include "source_base/tool_title.h"
+#include "source_base/timer.h"
+#include "source_io/module_parameter/input_parameter.h"
 #include <RI/physics/Exx.h>
 #ifdef __GDLA
 #include "gdla_exchange.h"
@@ -91,6 +94,8 @@ public:
     // accessors used by the LR-TDDFT analytical-gradient module
     RI::Exx<TA, Tcell, Ndim, Tdata>& get()
     {
+        // A caller may keep this reference and replace geometry packs later.
+        ion_cache_.expose();
         return this->exx_lri;
     }
     const Exx_Info_RI& get_info() const
@@ -118,7 +123,15 @@ public:
         const UnitCell &ucell,
         const LCAO_Orbitals &orb,
         const CoulombSettings &settings,
-        const bool use_gpu);
+        const bool use_gpu)
+    {
+        ModuleBase::TITLE("Exx_LRI", "refresh_coulomb");
+        ModuleBase::timer::start("Exx_LRI", "refresh_coulomb");
+        ion_cache_.clear();
+        rebuild_coulomb(ucell, orb, settings, use_gpu);
+        this->coulomb_settings = settings;
+        ModuleBase::timer::end("Exx_LRI", "refresh_coulomb");
+    }
     explicit Exx_LRI(const Exx_Info_RI& info_in) : Exx_LRI(info_in, make_exx_lri_runtime()) {}
 	using CoulombMap = std::map<TA, std::map<TAC, RI::Tensor<Tdata>>>;
 	struct EwaldCoulombComponents
@@ -161,18 +174,18 @@ public:
                       const K_Vectors& kv_in,
                       const LCAO_Orbitals& orb,
                       const std::vector<std::vector<std::vector<Numerical_Orbital_Lm>>>& abfs_in);
-    void cal_exx_ions(const UnitCell& ucell, const bool write_cv = false)
+    void cal_exx_ions(const UnitCell& ucell, const Input_para& input, const bool write_cv)
     {
-        initialize_ions(ucell, write_cv, false);
+        update_ions(ucell, input, write_cv, false);
     }
-    void cal_lr_ions(const UnitCell& ucell, bool write_cv)
+    void cal_lr_ions(const UnitCell& ucell, const Input_para& input, const bool write_cv)
     {
         bool gradients = false;
 #ifdef __GDLA
         gradients = runtime.cal_force && GdlaExchange<Tdata>::request_derivatives(
             info.exx_backend, info.gdla_gamma_pairs, runtime.nspin, runtime.cal_stress, runtime.rank);
 #endif
-        initialize_ions(ucell, write_cv, gradients);
+        update_ions(ucell, input, write_cv, gradients);
     }
 #ifdef __GDLA
     GdlaExchange<Tdata>* gradient_engine() const
@@ -214,8 +227,16 @@ public:
 		const UnitCell& ucell,
 		const Parallel_Orbitals& pv);
 
-	void reset_Cs(const std::map<TA, std::map<TAC, RI::Tensor<Tdata>>>& Cs_in) { this->exx_lri.set_Cs(Cs_in, this->info.C_threshold); }
-	void reset_Vs(const std::map<TA, std::map<TAC, RI::Tensor<Tdata>>>& Vs_in) { this->exx_lri.set_Vs(Vs_in, this->info.V_threshold); }
+	void reset_Cs(const std::map<TA, std::map<TAC, RI::Tensor<Tdata>>>& Cs_in)
+	{
+		ion_cache_.clear();
+		this->exx_lri.set_Cs(Cs_in, this->info.C_threshold);
+	}
+	void reset_Vs(const std::map<TA, std::map<TAC, RI::Tensor<Tdata>>>& Vs_in)
+	{
+		ion_cache_.clear();
+		this->exx_lri.set_Vs(Vs_in, this->info.V_threshold);
+	}
 	// Return the ABF shell multiplicities for each atom type.
 	std::vector<std::vector<int>> get_abfs_nchis() const;
 
@@ -232,6 +253,28 @@ public:
     const std::array<int, 3>& hybrid_images_period() const { return hybrid_images_period_; }
 
 private:
+    friend class IonCacheTest;
+    void rebuild_coulomb(const UnitCell& ucell, const LCAO_Orbitals& orb,
+                         const CoulombSettings& settings, bool use_gpu);
+    // The RI thresholds, radial mesh, real/complex and unfolded-image modes
+    // are fixed for this instance. Basis/kernel initialization invalidates the snapshot.
+    ExxLriDetail::IonCache ion_cache_;
+    // Reuse the distributed geometry tensors while nothing they depend on changes.
+    void update_ions(const UnitCell& ucell, const Input_para& input, const bool write_cv, const bool device_gradients)
+    {
+        const bool unfolded_td = this->info.unfold_hybrid_images && input.esolver_type == "tddft";
+        std::vector<double> candidate = ExxLriDetail::IonCache::signature(
+            ucell, *p_kv, input.nspin, input.cal_force, input.cal_stress, unfolded_td);
+        // Host and device derivative tensors are stored in different engines.
+        candidate.push_back(static_cast<double>(device_gradients));
+        if (ion_cache_.reusable(candidate, write_cv, mpi_comm))
+        {
+            return;
+        }
+        ion_cache_.clear();
+        initialize_ions(ucell, write_cv, device_gradients);
+        ion_cache_.commit(candidate);
+    }
     ExxLriDetail::CudaPool cuda_pool_;
     std::array<int, 3> hybrid_images_period_{{1, 1, 1}};
     void initialize_ions(const UnitCell& ucell, bool write_cv, bool device_gradients);
@@ -239,7 +282,7 @@ private:
 	// local Exx_Info_RI when the cut/full Coulomb settings are adjusted.
 	// Storing a reference here leaves a dangling reference after that caller
 	// returns and can corrupt the subsequent RI matrix construction.
-	Exx_Info_RI info;
+	const Exx_Info_RI info;
 	const ExxLriRuntime runtime;
 	int abfs_Lmax_ = 0;
 	MPI_Comm mpi_comm;

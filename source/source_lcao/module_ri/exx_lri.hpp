@@ -1291,6 +1291,7 @@ void Exx_LRI<Tdata>::init(
     ModuleBase::TITLE("Exx_LRI","init");
     ModuleBase::timer::start("Exx_LRI", "init");
 
+    ion_cache_.clear();
     this->mpi_comm = mpi_comm_in;
     this->p_kv = &kv_in;
     this->orb_cutoff_ = orb.cutoffs();
@@ -1340,15 +1341,10 @@ void Exx_LRI<Tdata>::init(
     ModuleBase::timer::end("Exx_LRI", "init");
 }
 
-template <typename Tdata>
-void Exx_LRI<Tdata>::refresh_coulomb(
-    const UnitCell &ucell,
-    const LCAO_Orbitals &orb,
-    const CoulombSettings &settings,
-    const bool use_gpu)
+template<typename Tdata>
+void Exx_LRI<Tdata>::rebuild_coulomb(const UnitCell& ucell, const LCAO_Orbitals& orb,
+                                     const CoulombSettings& settings, bool use_gpu)
 {
-    ModuleBase::TITLE("Exx_LRI", "refresh_coulomb");
-    ModuleBase::timer::start("Exx_LRI", "refresh_coulomb");
 #ifdef __MPI
     const Parallel_Common::SharedMemoryContext sharing(this->mpi_comm);
 #else
@@ -1404,9 +1400,6 @@ void Exx_LRI<Tdata>::refresh_coulomb(
                             this->info.ccp_rmesh_times, this->info.ewald_lambda, this->info.kmesh_times, this->info.ewald_dimension);
         }
     }
-    this->coulomb_settings = settings;
-
-    ModuleBase::timer::end("Exx_LRI", "refresh_coulomb");
 }
 
 template<typename Tdata>
@@ -1418,6 +1411,7 @@ void Exx_LRI<Tdata>::init(const MPI_Comm &mpi_comm_in,
 	ModuleBase::TITLE("Exx_LRI","init");
 	ModuleBase::timer::tick("Exx_LRI", "init");
 
+	ion_cache_.clear();
 	this->mpi_comm = mpi_comm_in;
 	this->p_kv = &kv_in;
 	this->orb_cutoff_ = orb.cutoffs();
@@ -1527,6 +1521,7 @@ void Exx_LRI<Tdata>::init_with_abfs(
 	ModuleBase::TITLE("Exx_LRI","init");
 	ModuleBase::timer::start("Exx_LRI", "init");
 
+	ion_cache_.clear();
 	this->mpi_comm = mpi_comm_in;
 	this->p_kv = &kv_in;
 	this->orb_cutoff_ = orb.cutoffs();
@@ -1641,6 +1636,7 @@ void Exx_LRI<Tdata>::init_spencer(
 	ModuleBase::TITLE("Exx_LRI", "init_spencer");
 	ModuleBase::timer::start("Exx_LRI", "init_spencer");
 
+	ion_cache_.clear();
 	this->mpi_comm = mpi_comm_in;
 	this->p_kv = &kv_in;
 	this->orb_cutoff_ = orb.cutoffs();
@@ -1702,6 +1698,7 @@ void Exx_LRI<Tdata>::init_spencer(const MPI_Comm& mpi_comm_in,
     ModuleBase::TITLE("Exx_LRI", "init_spencer");
     ModuleBase::timer::tick("Exx_LRI", "init_spencer");
 
+    ion_cache_.clear();
     this->mpi_comm = mpi_comm_in;
     this->p_kv = &kv_in;
     this->orb_cutoff_ = orb.cutoffs();
@@ -2174,6 +2171,7 @@ void Exx_LRI<Tdata>::initialize_ions(const UnitCell& ucell, bool write_cv, bool 
 {
 	ModuleBase::TITLE("Exx_LRI", "cal_cut_coulomb_cs");
 	ModuleBase::timer::start("Exx_LRI", "cal_cut_coulomb_cs");
+	ion_cache_.clear();
 
 	std::vector<TA> atoms(ucell.nat);
 	for(int iat=0; iat<ucell.nat; ++iat)
@@ -2339,6 +2337,7 @@ void Exx_LRI<Tdata>::cal_ewald_coulomb(
 {
 	ModuleBase::TITLE("Exx_LRI", "cal_ewald_coulomb");
 	ModuleBase::timer::start("Exx_LRI", "cal_ewald_coulomb");
+	ion_cache_.clear();
 
 	std::vector<TA> atoms(ucell.nat);
 	for (int iat = 0; iat < ucell.nat; ++iat)
@@ -2469,6 +2468,7 @@ void Exx_LRI<Tdata>::cal_cut_coulomb_cs(
 {
 	ModuleBase::TITLE("Exx_LRI", "cal_cut_coulomb_cs");
 	ModuleBase::timer::start("Exx_LRI", "cal_cut_coulomb_cs");
+	ion_cache_.clear();
 
 	std::vector<TA> atoms(ucell.nat);
 	for (int iat = 0; iat < ucell.nat; ++iat)
@@ -2548,6 +2548,7 @@ void Exx_LRI<Tdata>::cal_ewald_coulomb(std::map<TA, std::map<TAC, RI::Tensor<Tda
 {
 	ModuleBase::TITLE("Exx_LRI", "cal_ewald_coulomb");
 	ModuleBase::timer::start("Exx_LRI", "cal_ewald_coulomb");
+	ion_cache_.clear();
 
 	std::vector<TA> atoms(ucell.nat);
 	for (int iat = 0; iat < ucell.nat; ++iat)

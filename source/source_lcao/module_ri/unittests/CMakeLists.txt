@@ -10,15 +10,6 @@ if(ENABLE_LCAO)
   add_library(module_ri_libri_usage INTERFACE)
   target_link_libraries(module_ri_libri_usage INTERFACE LibRI::LibRI)
   addtest(
-    TARGET MODULE_RI_exx_lri_test
-    LIBS base device parameter module_ri_libri_usage
-    SOURCES test_exx_lri.cpp)
-  add_test(
-    NAME MODULE_RI_exx_lri_test_mpi
-    COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS}
-            $<TARGET_FILE:MODULE_RI_exx_lri_test> ${MPIEXEC_POSTFLAGS})
-  set_tests_properties(MODULE_RI_exx_lri_test_mpi PROPERTIES PROCESSORS 2 TIMEOUT 60)
-  addtest(
     TARGET MODULE_RI_lri_cv
     LIBS base parameter device module_ri_libri_usage
     SOURCES test_lri_cv.cpp ../lri_cv.cpp
@@ -37,6 +28,22 @@ if(ENABLE_LCAO)
   target_compile_options(MODULE_RI_exx_workspace PRIVATE -ffunction-sections
                                                          -fdata-sections)
   target_link_options(MODULE_RI_exx_workspace PRIVATE -Wl,--gc-sections)
+  addtest(
+    TARGET MODULE_RI_exx_lri
+    LIBS base parameter device module_ri_libri_usage
+    SOURCES test_exx_lri.cpp ../exx_lri_detail.cpp ../lri_cv.cpp
+            ../../../source_basis/module_ao/orb_atomic_lm.cpp
+            ../../../source_cell/test/support/mock_unitcell.cpp
+            ../../../source_cell/magnetism.cpp ../../../source_cell/atom_spec.cpp
+            ../../../source_cell/atom_pseudo.cpp ../../../source_cell/pseudo.cpp)
+  target_compile_options(MODULE_RI_exx_lri PRIVATE -ffunction-sections
+                                                    -fdata-sections)
+  target_link_options(MODULE_RI_exx_lri PRIVATE -Wl,--gc-sections)
+  add_test(
+    NAME MODULE_RI_exx_lri_mpi
+    COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS}
+            $<TARGET_FILE:MODULE_RI_exx_lri> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(MODULE_RI_exx_lri_mpi PROPERTIES PROCESSORS 2 TIMEOUT 60)
 endif()
 addtest(
   TARGET MODULE_RI_dm_mixing_test

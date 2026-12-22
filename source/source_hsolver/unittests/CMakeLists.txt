@@ -180,14 +180,21 @@ if(ENABLE_MPI)
     if(TARGET ELPA::ELPA)
       addtest(
         TARGET MODULE_HSOLVER_LCAO
+        KEEP_FEATURE_DEFINITIONS __ROCM
         LIBS parameter ELPA::ELPA base genelpa psi device
         SOURCES test_diago_lcao.cpp
+                test_diago_elpa_native.cpp
                 ../diago_elpa.cpp
                 ../diago_elpa_native.cpp
                 ../module_linalg/matrix_block_ops.cpp
                 ../diago_scalapack.cpp
                 ../diago_lapack.cpp
                 ${_dsp_cpack_fallback_src})
+      if(USE_ROCM AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_link_options(
+          MODULE_HSOLVER_LCAO PRIVATE "LINKER:--wrap=elpa_set_integer"
+          "LINKER:--wrap=elpa_setup_gpu")
+      endif()
     else()
       addtest(
         TARGET MODULE_HSOLVER_LCAO

@@ -1732,6 +1732,7 @@ void RPA_LRI<T, Tdata>::cal_large_Cs(const UnitCell& ucell, const LCAO_Orbitals&
                                              RI_Util::Vector3_to_array3(ucell.a2),
                                              RI_Util::Vector3_to_array3(ucell.a3)};
     const std::array<Tcell, Ndim> period = {p_kv->nmp[0], p_kv->nmp[1], p_kv->nmp[2]};
+    this->exx_cut_coulomb->ion_cache_.clear();
     this->exx_cut_coulomb->exx_lri.set_parallel(this->mpi_comm, atoms_pos, latvec, period);
     auto center2_obj_it = this->exx_cut_coulomb->exx_objs.find(Conv_Coulomb_Pot_K::Coulomb_Method::Center2);
     if (center2_obj_it == this->exx_cut_coulomb->exx_objs.end())

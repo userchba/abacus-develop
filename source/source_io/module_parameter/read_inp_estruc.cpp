@@ -73,12 +73,12 @@ For plane-wave basis,
 For numerical atomic orbitals basis,
 
 * lapack: Use LAPACK to diagonalize the Hamiltonian, only used for serial version
-* genelpa: Use the CPU-only GEN-ELPA interface to diagonalize the Hamiltonian.
+* genelpa: Use the CPU-only GEN-ELPA interface to diagonalize the Hamiltonian. For multi-threaded CPU ELPA2, avoid ELPA 2026.02.001 because of its OpenMP performance regression; use ELPA 2026.02.002 or later.
 * scalapack_gvx: Use Scalapack to diagonalize the Hamiltonian.
 * cusolver: Use CUSOLVER to diagonalize the Hamiltonian, at least one GPU is needed.
 * cusolvermp: Use CUSOLVER to diagonalize the Hamiltonian, supporting multi-GPU devices. Note that you should set the number of MPI processes equal to the number of GPUs.
 * ddla: Optional LibDDLA eigensolver for MPI LCAO with kpar=1. Requires ENABLE_DDLA and a matching CPU or GPU backend.
-* elpa: The ELPA solver supports both CPU and GPU. By setting the `device` to GPU, you can launch the ELPA solver with GPU acceleration (provided that you have installed a GPU-supported version of ELPA, which requires you to manually compile and install ELPA, and the ABACUS should be compiled with -DENABLE_ELPA=ON and either -DUSE_CUDA=ON or -DUSE_ROCM=ON with AMD ELPA API >= 20241103). The ELPA solver also supports multi-GPU acceleration.
+* elpa: Use native ELPA for CPU or distributed GPU diagonalization. For `device gpu`, build ABACUS with `-DENABLE_ELPA=ON` and either `-DUSE_CUDA=ON` or `-DUSE_ROCM=ON`, and link an ELPA installation built for the matching GPU backend. ROCm requires `ELPA_API_VERSION >= 20241103`. Backend/API compatibility is checked during input validation.
 
 If you set ks_solver=`genelpa` for basis_type=`pw`, the program will stop with an error message:
 
@@ -865,7 +865,7 @@ Note: If gamma_only is set to 1, the KPT file will be overwritten. So make sure 
         item.category = "Electronic structure";
         item.type = "Integer";
         item.description = "Maximum number of electronic self-consistency iterations. In PW and LCAO RT-TDDFT, this controls initial-state calculations; real-time propagation uses the independent `td_scf_nmax` limit.";
-        item.default_value = "100";
+        item.default_rule = InputDefault(InputStage::Numerical, InputValue(100));
         item.unit = "";
         read_sync_int(input.scf_nmax);
         this->add_item(item);
