@@ -12,6 +12,7 @@
 #include "source_lcao/module_operator_lcao/ovlp_block.h"
 #include "source_hamilt/module_hcontainer/hcontainer_funcs.h"
 #ifdef __MPI
+#include "source_base/module_external/ddla_linalg.h"
 #include "source_base/module_external/scalapack_connector.h"
 #endif
 
@@ -156,7 +157,7 @@ void check_grid(const Parallel_Blkcyclic& a, const Parallel_Blkcyclic& b)
 }
 
 template <typename T>
-std::vector<T> mo_overlap_dist(const std::vector<T>& old_coefficients,
+std::vector<T> mo_overlap_dist(const ModuleBase::DdlaContext* ddla, const std::vector<T>& old_coefficients,
     const std::vector<T>& ao, const std::vector<T>& current_coefficients,
     const Parallel_Blkcyclic& pc, const Parallel_Blkcyclic& ps, const Parallel_Blkcyclic& po, const int first_band)
 {
@@ -186,7 +187,6 @@ std::vector<T> mo_overlap_dist(const std::vector<T>& old_coefficients,
     const int coefficient_count = std::max<int>(1, coefficients.size());
     const int overlap_count = std::max<int>(1, po.size());
     std::vector<T> coefficient_block(coefficient_count, zero);
-    std::vector<T> intermediate(coefficient_count, zero);
     std::vector<T> overlap(overlap_count, zero);
     const T* const old_data = old_coefficients.empty() ? &zero : old_coefficients.data();
     const T* const new_data = current_coefficients.empty() ? &zero : current_coefficients.data();
@@ -202,19 +202,28 @@ std::vector<T> mo_overlap_dist(const std::vector<T>& old_coefficients,
     Cpxgemr2d(naos, bands, new_source, first, source_column, source_desc,
         coefficient_block.data(), first, first,
         const_cast<int*>(coefficients.desc()), pc.ictxt());
-    // Empty local blocks join all redistribution and PBLAS calls.
-    ScalapackConnector::gemm('N', 'N', naos, bands, naos, one,
-        ao_data, first, first, ps.desc(), coefficient_block.data(), first, first, coefficients.desc(),
-        zero, intermediate.data(), first, first, coefficients.desc());
+    // Empty local blocks join all redistribution and PBLAS calls. S*C_current stays in the
+    // handle's memory; only the overlap block comes back.
+    using ModuleBase::ddla_linalg::ResidentMatrix;
+    ResidentMatrix<T> coefficient_backend(ddla, coefficient_block.data(), coefficients.desc());
+    ResidentMatrix<T> intermediate(ddla, coefficients.desc());
+    {
+        const ResidentMatrix<T> ao_backend(ddla, ao_data, ps.desc());
+        ModuleBase::ddla_linalg::gemm('N', 'N', naos, bands, naos, one,
+            ao_backend, coefficient_backend, zero, intermediate);
+    }
     // Reuse the coefficient buffer once S*C_current has been evaluated.
     Cpxgemr2d(naos, bands, old_source, first, source_column, source_desc,
         coefficient_block.data(), first, first,
         const_cast<int*>(coefficients.desc()), pc.ictxt());
-    ScalapackConnector::gemm(adjoint, 'N', bands, bands, naos, one,
-        coefficient_block.data(), first, first, coefficients.desc(),
-        intermediate.data(), first, first, coefficients.desc(),
-        zero, overlap.data(), first, first, po.desc());
+    coefficient_backend.refresh(coefficient_block.data());
+    ResidentMatrix<T> overlap_backend(ddla, overlap.data(), po.desc(), false);
+    ModuleBase::ddla_linalg::gemm(adjoint, 'N', bands, bands, naos, one,
+        coefficient_backend, intermediate, zero, overlap_backend);
+    overlap_backend.copy_to_host(overlap.data());
 #else
+    (void)ddla;
+    std::vector<T> intermediate(coefficient_count, zero);
     const int source_offset = first_band * naos;
     const int selected_count = naos * bands;
     std::copy_n(new_data + source_offset, selected_count, coefficient_block.data());
@@ -229,7 +238,7 @@ std::vector<T> mo_overlap_dist(const std::vector<T>& old_coefficients,
 }
 
 template <typename T>
-std::vector<T> project_reference_dist(const std::vector<T>& previous,
+std::vector<T> project_reference_dist(const ModuleBase::DdlaContext* ddla, const std::vector<T>& previous,
     const std::vector<T>& occupied_overlap, const std::vector<T>& virtual_overlap,
     const Parallel_Blkcyclic& pi, const Parallel_Blkcyclic& pv, const Parallel_Blkcyclic& px)
 {
@@ -248,23 +257,29 @@ std::vector<T> project_reference_dist(const std::vector<T>& previous,
     const T zero = T(0);
     const T one = T(1);
     const int local_count = std::max<int>(1, px.size());
-    std::vector<T> intermediate(local_count, zero);
     std::vector<T> projected(local_count, zero);
     const T* const old_data = previous.empty() ? &zero : previous.data();
     const T* const occupied_data = occupied_overlap.empty() ? &zero : occupied_overlap.data();
     const T* const virtual_data = virtual_overlap.empty() ? &zero : virtual_overlap.data();
     const char adjoint = std::is_same<T, double>::value ? 'T' : 'C';
 #ifdef __MPI
-    const int first = 1;
-    ScalapackConnector::gemm(adjoint, 'N', nvirt, nocc, nvirt, one,
-        virtual_data, first, first, pv.desc(),
-        old_data, first, first, px.desc(), zero,
-        intermediate.data(), first, first, px.desc());
-    ScalapackConnector::gemm('N', 'N', nvirt, nocc, nocc, one,
-        intermediate.data(), first, first, px.desc(),
-        occupied_data, first, first, pi.desc(), zero,
-        projected.data(), first, first, px.desc());
+    // The intermediate stays in the handle's memory; only the projection comes back.
+    using ModuleBase::ddla_linalg::ResidentMatrix;
+    ResidentMatrix<T> intermediate(ddla, px.desc());
+    {
+        const ResidentMatrix<T> virtual_backend(ddla, virtual_data, pv.desc());
+        const ResidentMatrix<T> old_backend(ddla, old_data, px.desc());
+        ModuleBase::ddla_linalg::gemm(adjoint, 'N', nvirt, nocc, nvirt, one,
+            virtual_backend, old_backend, zero, intermediate);
+    }
+    const ResidentMatrix<T> occupied_backend(ddla, occupied_data, pi.desc());
+    ResidentMatrix<T> projected_backend(ddla, projected.data(), px.desc(), false);
+    ModuleBase::ddla_linalg::gemm('N', 'N', nvirt, nocc, nocc, one,
+        intermediate, occupied_backend, zero, projected_backend);
+    projected_backend.copy_to_host(projected.data());
 #else
+    (void)ddla;
+    std::vector<T> intermediate(local_count, zero);
     BlasConnector::gemm_cm(adjoint, 'N', nvirt, nocc, nvirt, one,
         virtual_data, nvirt, old_data, nvirt, zero, intermediate.data(), nvirt);
     BlasConnector::gemm_cm('N', 'N', nvirt, nocc, nocc, one,
@@ -274,16 +289,16 @@ std::vector<T> project_reference_dist(const std::vector<T>& previous,
     return projected;
 }
 
-template std::vector<double> mo_overlap_dist(const std::vector<double>&,
+template std::vector<double> mo_overlap_dist(const ModuleBase::DdlaContext*, const std::vector<double>&,
     const std::vector<double>&, const std::vector<double>&,
     const Parallel_Blkcyclic&, const Parallel_Blkcyclic&, const Parallel_Blkcyclic&, int);
 template std::vector<std::complex<double>> mo_overlap_dist(
-    const std::vector<std::complex<double>>&, const std::vector<std::complex<double>>&,
+    const ModuleBase::DdlaContext*, const std::vector<std::complex<double>>&, const std::vector<std::complex<double>>&,
     const std::vector<std::complex<double>>&, const Parallel_Blkcyclic&, const Parallel_Blkcyclic&, const Parallel_Blkcyclic&, int);
-template std::vector<double> project_reference_dist(const std::vector<double>&,
+template std::vector<double> project_reference_dist(const ModuleBase::DdlaContext*, const std::vector<double>&,
     const std::vector<double>&, const std::vector<double>&, const Parallel_Blkcyclic&, const Parallel_Blkcyclic&, const Parallel_Blkcyclic&);
 template std::vector<std::complex<double>> project_reference_dist(
-    const std::vector<std::complex<double>>&, const std::vector<std::complex<double>>&,
+    const ModuleBase::DdlaContext*, const std::vector<std::complex<double>>&, const std::vector<std::complex<double>>&,
     const std::vector<std::complex<double>>&, const Parallel_Blkcyclic&, const Parallel_Blkcyclic&, const Parallel_Blkcyclic&);
 
 }

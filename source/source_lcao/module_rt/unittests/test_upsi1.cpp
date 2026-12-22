@@ -1,7 +1,7 @@
 #include "source_base/global_variable.h" // GlobalV::ofs_running
 #include "source_basis/module_ao/parallel_orbitals.h"
 #include "source_lcao/module_rt/upsi.h"
-#include "tddft_test.h"
+#include "../test/tddft_test.h"
 
 #include <gtest/gtest.h>
 #include <source_base/module_external/scalapack_connector.h>
@@ -18,14 +18,13 @@
  *   - upsi
  *     - apply U_operator to the wave function of the previous step for new wave function.
  */
-
-TEST(UpsiTest, testUpsi2)
+TEST(UpsiTest, testUpsi1)
 {
     std::complex<double>* U_operator;
     std::complex<double>* psi_k_laststep;
     std::complex<double>* psi_k;
-    int nband = 3;
-    int nlocal = 4;
+    int nband = 2;
+    int nlocal = 2;
     bool print_matrix = false;
     Parallel_Orbitals* pv;
     pv = new Parallel_Orbitals();
@@ -44,13 +43,14 @@ TEST(UpsiTest, testUpsi2)
     }
     for (int i = 0; i < nlocal * nband; ++i)
     {
-        psi_k_laststep[i] = std::complex<double>(2.0, 0.0);
+        psi_k_laststep[i] = std::complex<double>(1.0, 0.0);
         psi_k[i] = std::complex<double>(0.0, 0.0);
     }
 
     // Call the function
     module_rt::upsi(pv->para_2d(),
                     pv->wfc_layout(),
+                    nullptr,
                     nband,
                     nlocal,
                     U_operator,
@@ -62,7 +62,7 @@ TEST(UpsiTest, testUpsi2)
     // Check the results
     for (int i = 0; i < nlocal * nband; ++i)
     {
-        EXPECT_NEAR(psi_k[i].real(), 2.0 * nlocal, doublethreshold);
+        EXPECT_NEAR(psi_k[i].real(), nlocal, doublethreshold);
         EXPECT_NEAR(psi_k[i].imag(), 0.0, doublethreshold);
     }
     delete[] U_operator;

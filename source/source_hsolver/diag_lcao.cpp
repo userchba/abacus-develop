@@ -58,18 +58,22 @@ void diag_lcao(ModuleBase::MatrixBlock<T>& h,
     const int order = options.order;
     const int bands = options.bands;
 #ifdef __MPI
-#ifdef __DDLA
-    if (method == "ddla")
-    {
-        DiagoDdla<T> solver(order, bands, options.use_gpu);
-        solver.diag(h, s, psi, eigenvalues);
-        return;
-    }
-#endif
     if (method == "scalapack_gvx")
     {
         DiagoScalapack<T> solver(order, bands);
         run_diagonalizer(solver, h, s, psi, eigenvalues, options.pool);
+    }
+    else
+#endif
+#ifdef __DDLA
+    if (method == "ddla")
+    {
+        if (options.ddla_context == nullptr)
+        {
+            ModuleBase::WARNING_QUIT("diag_lcao", "LibDDLA requires a bound solver context.");
+        }
+        DiagoDdla<T> solver(*options.ddla_context, order, bands);
+        solver.diag(h, s, psi, eigenvalues);
     }
     else
 #endif

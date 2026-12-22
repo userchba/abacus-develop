@@ -1,202 +1,220 @@
 #include "diago_ddla.h"
 
-#if defined(__DDLA) && defined(__MPI)
-#include "source_base/module_device/device.h"
-#include "source_base/parallel_blkcyc.h"
-#include "source_base/parallel_reduce.h"
-#include "source_base/parallel_device.h"
+#ifdef __DDLA
+#include "source_base/module_external/ddla_context.h"
+#include "source_base/module_external/ddla_device.h"
 #include "source_base/timer.h"
 #include "source_base/tool_quit.h"
+#include "source_base/tool_title.h"
 
 #include <ddla/ddla.h>
-#include <ddla/ddla_vector.h>
-
-#if defined(__CUDA)
-#include <cuda_runtime_api.h>
-#elif defined(__ROCM)
-#include <hip/hip_runtime_api.h>
-#endif
 
 #include <algorithm>
 #include <complex>
 #include <cstddef>
 #include <exception>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 namespace hsolver
 {
+
 namespace
 {
-// The handle outlives every backend buffer, including during stack unwinding.
-class Handle
+template <typename T>
+using ResidentMatrix = ModuleBase::ddla_linalg::ResidentMatrix<T>;
+
+// Whether a kept matrix lives on the handle of ddla with the layout desc.
+template <typename T>
+bool same_layout(const ResidentMatrix<T>& matrix, const ModuleBase::DdlaContext* ddla, const int* desc)
 {
-  public:
-    ddla::DdlaHandle_t value = nullptr;
-
-    ~Handle()
-    {
-        ddla::ddlaDestroy(value);
-    }
-
-    Handle() = default;
-    Handle(const Handle&) = delete;
-    Handle& operator=(const Handle&) = delete;
-};
-
-void check_gpu_sharing(const ddla::DdlaHandle_t& handle)
-{
-    int devices = 0;
-    ddla::DDLA_CHECK(ddla::ddlaGetDeviceCount(handle, &devices));
-    const int local_rank = base_device::information::get_node_rank_with_mpi_shared(MPI_COMM_WORLD);
-    double invalid = local_rank >= devices ? 1.0 : 0.0;
-    Parallel_Reduce::reduce_all(invalid);
-    if (invalid != 0.0)
-    {
-        throw std::runtime_error("GPU DDLA requires one MPI rank per visible GPU on each node");
-    }
-}
-
-void check_gpu_binding()
-{
-    const int bound = base_device::DeviceContext::instance().get_device_id();
-    int current = -1;
-#if defined(__CUDA)
-    if (cudaGetDevice(&current) != cudaSuccess)
-    {
-        throw std::runtime_error("cannot query the current CUDA device");
-    }
-#elif defined(__ROCM)
-    if (hipGetDevice(&current) != hipSuccess)
-    {
-        throw std::runtime_error("cannot query the current HIP device");
-    }
-#endif
-    double invalid = bound >= 0 && bound != current ? 1.0 : 0.0;
-    Parallel_Reduce::reduce_all(invalid);
-    if (invalid != 0.0)
-    {
-        throw std::runtime_error("LibDDLA changed the GPU selected by ABACUS");
-    }
+    return matrix.context() == ddla && std::equal(desc, desc + 9, matrix.desc());
 }
 } // namespace
 
 template <typename T>
-void DiagoDdla<T>::diag(ModuleBase::MatrixBlock<T>& h,
-                        ModuleBase::MatrixBlock<T>& s,
-                        psi::Psi<T>& vectors,
-                        double* eigenvalues)
+void DiagoDdla<T>::diag(ModuleBase::MatrixBlock<T>& h_mat,
+                        ModuleBase::MatrixBlock<T>& s_mat,
+                        psi::Psi<T>& psi,
+                        Real* eigenvalue_in)
 {
+    ModuleBase::TITLE("DiagoDdla", "diag");
     ModuleBase::timer::start("DiagoDdla", "diag");
+
+    const ddla::DdlaHandle_t& handle = this->ddla.handle();
+    const int* desc = h_mat.desc;
+    // psi holds the leading nbands columns of the layout of H.
+    int desc_psi[9];
+    std::copy(desc, desc + 9, desc_psi);
+    desc_psi[3] = this->nbands;
+
+    const char jobz = 'V';
+    const char uplo = 'U';
+    std::vector<Real> eigen(this->nlocal, 0.0);
     int info = 0;
     try
     {
-        if (order_ <= 0 || bands_ <= 0 || bands_ > order_ || h.desc == nullptr || s.desc == nullptr)
-        {
-            throw std::invalid_argument("invalid DDLA problem dimensions or missing BLACS descriptors");
-        }
-        const int* desc = h.desc;
-        const int* desc_end = desc + 9;
-        if (!std::equal(desc, desc_end, s.desc) || desc[1] < 0 || desc[4] <= 0 || desc[2] != order_ || desc[3] != order_
-            || desc[4] != desc[5] || desc[6] != 0 || desc[7] != 0)
-        {
-            throw std::invalid_argument("DDLA requires matching square, source-zero block-cyclic H/S layouts");
-        }
-        // Borrow the caller's BLACS grid, including its communicator. No grid
-        // or backend state escapes this numerical solve.
-        Parallel_Blkcyclic layout;
-        layout.set(order_, order_, desc[4], desc[1]);
-        const MPI_Comm comm = layout.comm();
-        const int rows = layout.nrloc();
-        const int cols = layout.ncloc();
-        if (h.row != rows || h.col != cols || s.row != rows || s.col != cols || desc[8] < std::max(1, rows))
-        {
-            throw std::invalid_argument("DDLA matrix blocks do not match their descriptors");
-        }
-        const ddla::DdlaBackend backend = use_gpu_ ? ddla::DdlaBackend::GPU : ddla::DdlaBackend::CPU;
-        if (!ddla::ddlaBackendAvailable(backend))
-        {
-            throw std::runtime_error("the linked LibDDLA installation does not support the selected CPU/GPU backend");
-        }
-        if (use_gpu_)
-        {
-#if !defined(__CUDA) && !defined(__ROCM)
-            throw std::runtime_error("GPU DDLA requires a CUDA/ROCm-enabled ABACUS build");
-#endif
-            const int grid_size = layout.nrproc() * layout.ncproc();
-            int world_size = 1;
-            Parallel_Reduce::reduce_all(world_size);
-            if (grid_size != world_size)
-            {
-                throw std::runtime_error("GPU DDLA currently requires the full MPI process grid and kpar=1");
-            }
-        }
-        Handle handle;
-        ddla::DDLA_CHECK(ddla::ddlaInit(handle.value, backend));
-        // kpar=1 keeps every rank in the same solve. The GPU guard must run
-        // before creating CCL communicators, which cannot share a GPU.
-        if (use_gpu_)
-        {
-            check_gpu_sharing(handle.value);
-        }
-        const int process_rows = layout.nrproc();
-        const int process_cols = layout.ncproc();
-        ddla::DDLA_CHECK(ddla::ddlaSet(handle.value, comm, process_rows, process_cols, 'R'));
-        if (use_gpu_)
-        {
-            check_gpu_binding();
-        }
-
-        const std::size_t leading = desc[8];
-        const std::size_t storage = leading * std::max(1, cols);
-        const std::size_t pitch = leading * sizeof(T);
-        const std::size_t width = static_cast<std::size_t>(rows) * sizeof(T);
-        ddla::vector<T> h_work(handle.value, storage);
-        ddla::vector<T> s_work(handle.value, storage);
-        if (rows > 0 && cols > 0)
-        {
-            ddla::DDLA_CHECK(ddla::ddlaMemcpy2D(handle.value, h_work.data(), pitch, h.p, pitch, width, cols));
-            ddla::DDLA_CHECK(ddla::ddlaMemcpy2D(handle.value, s_work.data(), pitch, s.p, pitch, width, cols));
-        }
-        std::vector<double> values(order_);
-        ddla::phegvd(handle.value, 'V', 'U', order_, bands_, h_work.data(), desc,
-                     s_work.data(), desc, values.data(), h_work.data(), desc, info);
+        // phegvd destroys A and overwrites B with its Cholesky factor, so it works
+        // on copies of H and S in the handle's memory (device memory for a GPU
+        // handle). The eigenvectors overwrite the copy of H; their leading nbands
+        // columns are copied to psi.
+        ddla::vector<T> h_work = ModuleBase::ddla_device::to_device(handle, h_mat.p, desc);
+        ddla::vector<T> s_work = ModuleBase::ddla_device::to_device(handle, s_mat.p, desc);
+        ddla::phegvd(handle,
+                     jobz,
+                     uplo,
+                     this->nlocal,
+                     this->nbands,
+                     h_work.data(),
+                     desc,
+                     s_work.data(),
+                     desc,
+                     eigen.data(),
+                     h_work.data(),
+                     desc,
+                     info);
         if (info == 0)
         {
-            Parallel_Blkcyclic output;
-            output.set(order_, bands_, desc[4], desc[1]);
-            const int output_cols = output.ncloc();
-            if (rows > 0 && output_cols > 0)
-            {
-                ddla::DDLA_CHECK(ddla::ddlaMemcpy2D(handle.value, vectors.get_pointer(), width,
-                                                    h_work.data(), pitch, width, output_cols));
-            }
-            // The host density workflow may consume Psi immediately.
-            ddla::DDLA_CHECK(ddla::ddlaSynchronize(handle.value));
-            const double* values_begin = values.data();
-            const double* values_end = values_begin + bands_;
-            std::copy(values_begin, values_end, eigenvalues);
+            ModuleBase::ddla_device::to_host(handle, psi.get_pointer(), h_work, desc_psi);
         }
     }
-    catch (const std::exception& error)
+    catch (const std::exception& e)
     {
-        const std::string message = std::string("LibDDLA generalized eigensolve failed: ") + error.what();
+        const std::string message = std::string("LibDDLA phegvd failed: ") + e.what();
         ModuleBase::WARNING_QUIT("DiagoDdla::diag", message);
     }
     if (info != 0)
     {
-        std::string message = "LibDDLA phegvd returned info=" + std::to_string(info);
-        if (info > order_)
+        std::string message = "LibDDLA phegvd returned info = " + std::to_string(info);
+        if (info > this->nlocal)
         {
-            message += "; overlap matrix is not positive definite";
+            message += ", the overlap matrix is not positive definite";
         }
         ModuleBase::WARNING_QUIT("DiagoDdla::diag", message);
     }
+    std::copy(eigen.begin(), eigen.begin() + this->nbands, eigenvalue_in);
+
     ModuleBase::timer::end("DiagoDdla", "diag");
+}
+
+template <typename T>
+void DiagoDdla<T>::diag(ModuleBase::MatrixBlock<T>& h_mat,
+                        ModuleBase::MatrixBlock<T>& s_mat,
+                        const int ik,
+                        DdlaResidency<T>& resident,
+                        psi::Psi<T>& psi,
+                        Real* eigenvalue_in)
+{
+    ModuleBase::TITLE("DiagoDdla", "diag_resident");
+    ModuleBase::timer::start("DiagoDdla", "diag_resident");
+
+    const ddla::DdlaHandle_t& handle = this->ddla.handle();
+    const int* desc = h_mat.desc;
+    // psi holds the leading nbands columns of the layout of H.
+    int desc_psi[9];
+    std::copy(desc, desc + 9, desc_psi);
+    desc_psi[3] = this->nbands;
+
+    const char jobz = 'V';
+    const char uplo = 'U';
+    std::vector<Real> eigen(this->nlocal, 0.0);
+    int factor_info = 0;
+    int info = 0;
+    try
+    {
+        const std::size_t k = static_cast<std::size_t>(ik);
+        if (resident.factors_.size() <= k)
+        {
+            resident.factors_.resize(k + 1);
+        }
+        std::unique_ptr<ResidentMatrix<T>>& factor = resident.factors_[k];
+        if (factor == nullptr)
+        {
+            // S(k) = U^H U; U stays in the handle's memory until the owner
+            // releases resident.
+            ModuleBase::timer::start("DiagoDdla", "factor_overlap");
+            factor.reset(new ResidentMatrix<T>(&this->ddla, desc));
+            factor->refresh(s_mat.p);
+            ddla::ppotrf(handle, uplo, this->nlocal, factor->data(), 1, 1, desc, factor_info);
+            ModuleBase::timer::end("DiagoDdla", "factor_overlap");
+        }
+        else if (!same_layout(*factor, &this->ddla, desc))
+        {
+            throw std::logic_error("the kept factor of S(k) has another layout or handle");
+        }
+        while (resident.eigenvectors_.size() <= k)
+        {
+            resident.eigenvectors_.emplace_back(&this->ddla, desc_psi);
+        }
+        ResidentMatrix<T>& vectors = resident.eigenvectors_[k];
+        if (!same_layout(vectors, &this->ddla, desc_psi))
+        {
+            throw std::logic_error("the kept eigenvectors have another layout or handle");
+        }
+        if (factor_info == 0)
+        {
+            // U^-H H U^-1 overwrites a copy of H in the handle's memory, its
+            // eigenvectors Y go to the kept matrix and C = U^-1 Y are the
+            // S-orthonormal eigenvectors of H, as phegvd computes them.
+            ddla::vector<T> h_work = ModuleBase::ddla_device::to_device(handle, h_mat.p, desc);
+            ddla::phegst(handle, uplo, this->nlocal, h_work.data(), desc, factor->data(), desc);
+            ddla::pheevd(handle,
+                         jobz,
+                         uplo,
+                         this->nlocal,
+                         this->nbands,
+                         h_work.data(),
+                         desc,
+                         eigen.data(),
+                         vectors.data(),
+                         vectors.desc(),
+                         info);
+            if (info == 0)
+            {
+                const char left = 'L';
+                const char no_trans = 'N';
+                const char non_unit = 'N';
+                ddla::ptrtrs(handle,
+                             left,
+                             uplo,
+                             no_trans,
+                             non_unit,
+                             this->nlocal,
+                             this->nbands,
+                             factor->data(),
+                             desc,
+                             vectors.data(),
+                             vectors.desc());
+                vectors.copy_to_host(psi.get_pointer());
+            }
+        }
+    }
+    catch (const std::exception& e)
+    {
+        const std::string message = std::string("LibDDLA generalized eigensolver failed: ") + e.what();
+        ModuleBase::WARNING_QUIT("DiagoDdla::diag", message);
+    }
+    if (factor_info != 0)
+    {
+        const std::string message = "LibDDLA ppotrf returned info = " + std::to_string(factor_info)
+                                    + ", the overlap matrix is not positive definite";
+        ModuleBase::WARNING_QUIT("DiagoDdla::diag", message);
+    }
+    if (info != 0)
+    {
+        const std::string message = "LibDDLA pheevd returned info = " + std::to_string(info);
+        ModuleBase::WARNING_QUIT("DiagoDdla::diag", message);
+    }
+    std::copy(eigen.begin(), eigen.begin() + this->nbands, eigenvalue_in);
+
+    ModuleBase::timer::end("DiagoDdla", "diag_resident");
 }
 
 template class DiagoDdla<double>;
 template class DiagoDdla<std::complex<double>>;
+
 } // namespace hsolver
-#endif
+
+#endif // __DDLA

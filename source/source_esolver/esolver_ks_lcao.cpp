@@ -202,6 +202,11 @@ void ESolver_KS_LCAO<TK, TR>::before_scf(UnitCell &ucell, const int istep, const
 
     // 6) initialize the Hamiltonian operators
     // Rebuild the Hamiltonian on each call to before_scf.
+#ifdef __DDLA
+    // The new Hamiltonian computes S(R), so S(k) may change: the factors of
+    // S(k) kept by ks_solver ddla are released and computed again.
+    this->ddla_resident_.release();
+#endif
     if (this->p_hamilt != nullptr)
     {
         delete this->p_hamilt;
@@ -210,10 +215,14 @@ void ESolver_KS_LCAO<TK, TR>::before_scf(UnitCell &ucell, const int istep, const
     if (this->p_hamilt == nullptr)
     {
         const bool load_exx_flag = this->exx_nao.need_load_hexx(*this->inp_);
+        const ModuleBase::DdlaContext* operator_ddla = nullptr;
+#ifdef __DDLA
+        operator_ddla = &this->ddla_ctx_;
+#endif
         this->p_hamilt = new hamilt::HamiltLCAO<TK, TR>(
             ucell, this->gd, &this->pv, *(this->basis_index_), this->pv.para_2d(), this->pelec->pot, this->kv,
             two_center_bundle_, orb_, this->dmat.dm, this->dftu_.get(), this->deepks, istep, exx_nao, this->exx_info_,
-            *this->inp_, load_exx_flag, this->get_td_info());
+            *this->inp_, load_exx_flag, this->get_td_info(), operator_ddla);
     }
 
     // 7) for each ionic step, the overlap <phi|alpha> must be rebuilt
@@ -332,7 +341,7 @@ void ESolver_KS_LCAO<TK, TR>::cal_force(BaseCell &basecell, ModuleBase::matrix &
         ucell, vdw_result, this->inp_->cal_force, this->inp_->cal_stress, this->gd, this->pv, *(this->basis_index_),
         this->pelec, this->dmat, this->psi, two_center_bundle_, orb_, force, this->scs, this->locpp, this->sf, this->kv,
         this->pw_rho, this->solvent, *this->dftu_, this->deepks, this->exx_nao, &ucell.symm, this->exx_info_, fs_cfg,
-        this->get_td_info(), static_cast<hamilt::Hamilt<TK> *>(this->p_hamilt));
+        this->get_td_info(), static_cast<hamilt::Hamilt<TK> *>(this->p_hamilt), this->bound_ddla());
 
     fsl.printForceStress(
         ucell, vdw_result, this->inp_->cal_force, this->inp_->cal_stress, this->inp_->test_force,
@@ -347,7 +356,19 @@ void ESolver_KS_LCAO<TK, TR>::cal_force(BaseCell &basecell, ModuleBase::matrix &
 }
 
 template <typename TK, typename TR>
-void ESolver_KS_LCAO<TK, TR>::cal_stress(BaseCell &basecell, ModuleBase::matrix &stress)
+const ModuleBase::DdlaContext* ESolver_KS_LCAO<TK, TR>::bound_ddla() const
+{
+#ifdef __DDLA
+    if (this->ddla_ctx_.is_bound())
+    {
+        return &this->ddla_ctx_;
+    }
+#endif
+    return nullptr;
+}
+
+template <typename TK, typename TR>
+void ESolver_KS_LCAO<TK, TR>::cal_stress(BaseCell& basecell, ModuleBase::matrix& stress)
 {
     basecell.require_kind(BaseCell::Kind::unitcell, __FUNCTION__);
     UnitCell &ucell = static_cast<UnitCell &>(basecell);
@@ -385,10 +406,11 @@ void ESolver_KS_LCAO<TK, TR>::after_all_runners(BaseCell &basecell)
         ModuleBase::WARNING_QUIT("ESolver_KS_LCAO::after_all_runners", "p_hamilt does not exist");
     }
 
+    const ModuleBase::DdlaContext* ddla = this->bound_ddla();
     ModuleIO::ctrl_runner_lcao<TK, TR>(
         ucell, *this->inp_, this->istep_, this->kv, this->pelec, this->dmat, this->pv, this->Pgrid, this->gd, this->psi,
         this->chr, hamilt_lcao, this->two_center_bundle_, this->orb_, this->pw_rho, this->pw_rhod, this->sf,
-        this->locpp.vloc, this->exx_nao, this->exx_info_, this->solvent, GlobalV::ofs_running);
+        this->locpp.vloc, this->exx_nao, this->exx_info_, this->solvent, GlobalV::ofs_running, ddla);
 
 #ifdef __EXX
     if (this->exx_nao.exd) this->exx_nao.exd->exx_ptr->finish_cuda_pool();
@@ -541,9 +563,21 @@ void ESolver_KS_LCAO<TK, TR>::hamilt2rho_single(
     // 3) run HSolver
     if (!skip_solve)
     {
+        // LibDDLA handle kept for the whole run, used by ks_solver ddla.
+        ModuleBase::DdlaContext* ddla_context = nullptr;
+        // Matrices kept on that handle during the ionic step; not with a
+        // time-dependent vector potential, which changes S(k).
+        hsolver::DdlaResidency<TK>* ddla_resident = nullptr;
+#ifdef __DDLA
+        ddla_context = &this->ddla_ctx_;
+        if (this->get_td_info() == nullptr)
+        {
+            ddla_resident = &this->ddla_resident_;
+        }
+#endif
         hsolver::HSolverLCAO<TK> hsolver_lcao_obj(
             &(this->pv), this->inp_->ks_solver, PARAM.globalv.kpar_lcao, PARAM.globalv.nlocal, this->inp_->nbands,
-            this->inp_->nelec, this->inp_->device == "gpu", GlobalV::NPROC, GlobalV::MY_RANK, this->inp_->lcao_sk_cut);
+            this->inp_->nelec, this->inp_->device == "gpu", GlobalV::NPROC, GlobalV::MY_RANK, this->inp_->lcao_sk_cut, ddla_context, ddla_resident);
         // the eigensolvers only ever ask the Hamiltonian for H(k) and S(k)
         hamilt::HamiltHSMatrix<TK> hs(static_cast<hamilt::Hamilt<TK> *>(this->p_hamilt));
         hsolver_lcao_obj.solve(
@@ -621,9 +655,10 @@ void ESolver_KS_LCAO<TK, TR>::iter_finish(
     // below do not each re-enter the global dependency surface.
     const std::string &global_out_dir = PARAM.globalv.global_out_dir;
     const bool gamma_only_local = PARAM.globalv.gamma_only_local;
+    const ModuleBase::DdlaContext* ddla = this->bound_ddla();
     finish_dftu_lcao<TK>(
         conv_esolver, this->inp_->dft_plus_u, this->dftu_.get(), ucell, dm_vec, this->kv,
-        this->p_chgmix->get_mixing_beta(), hamilt_lcao, this->inp_->nspin, gamma_only_local);
+        this->p_chgmix->get_mixing_beta(), hamilt_lcao, this->inp_->nspin, gamma_only_local, ddla);
 
     // mohan add 2025-11: push DFT+U energy from Plus_U_Base to ElecState.
     // Covers both dft_plus_u==1 (new method, energy accumulated by DFTU_onsite::contributeHR
@@ -726,7 +761,12 @@ void ESolver_KS_LCAO<TK, TR>::after_scf(UnitCell &ucell, const int istep, const 
     ModuleBase::timer::start("ESolver_KS_LCAO", "after_scf");
     this->istep_ = istep;
 
-    hamilt::HamiltLCAO<TK, TR>* hamilt_lcao = dynamic_cast<hamilt::HamiltLCAO<TK, TR> *>(this->p_hamilt);
+#ifdef __DDLA
+    // The matrices ks_solver ddla kept during the SCF loop are not used after it.
+    this->ddla_resident_.release();
+#endif
+
+    auto* hamilt_lcao = dynamic_cast<hamilt::HamiltLCAO<TK, TR>*>(this->p_hamilt);
 
     if (!hamilt_lcao)
     {
@@ -742,6 +782,7 @@ void ESolver_KS_LCAO<TK, TR>::after_scf(UnitCell &ucell, const int istep, const 
     ESolver_KS::after_scf(ucell, istep, conv_esolver);
 
     //! 2) write LCAO output using the applicable ionic or RT-TDDFT electronic step
+    const ModuleBase::DdlaContext* ddla = this->bound_ddla();
     //! The outer ionic driver marks the final ionic step on the cell so the
     //! output gate can always persist the final snapshot. In RT-TDDFT one ionic
     //! step spans several electronic substeps, so the override is limited to the
@@ -752,7 +793,7 @@ void ESolver_KS_LCAO<TK, TR>::after_scf(UnitCell &ucell, const int istep, const 
         ucell, *this->inp_, this->kv, this->pelec, this->dmat.dm, this->pv, this->gd, this->psi, hamilt_lcao,
         *this->dftu_, this->two_center_bundle_, this->orb_, this->pw_wfc, this->pw_rho, this->pw_big, this->sf,
         this->pw_rhod, this->locpp.vloc, this->solvent, this->rdmft_solver, this->deepks, this->exx_nao,
-        this->exx_info_, conv_esolver, this->scf_nmax_flag, is_final_step, istep, GlobalV::ofs_running);
+        this->exx_info_, conv_esolver, this->scf_nmax_flag, is_final_step, istep, GlobalV::ofs_running, ddla);
 
     //! 3) Clean up the adjacency records in RA when forces and stress are not needed
     if (!this->inp_->cal_force && !this->inp_->cal_stress)

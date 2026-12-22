@@ -231,7 +231,7 @@ void ESolver_DoubleXC<TK, TR>::iter_finish(
     const bool gamma_only_local = PARAM.globalv.gamma_only_local;
     finish_dftu_lcao<TK>(
         conv_esolver, this->inp_->dft_plus_u, this->dftu_.get(), ucell, dm_vec, this->kv,
-        this->p_chgmix->get_mixing_beta(), hamilt_lcao, this->inp_->nspin, gamma_only_local);
+        this->p_chgmix->get_mixing_beta(), hamilt_lcao, this->inp_->nspin, gamma_only_local, this->bound_ddla());
 
     // mohan add 2025-11: push DFT+U energy from Plus_U_Base to ElecState.
     // Covers both dft_plus_u==1 (new method, energy accumulated by DFTU_onsite::contributeHR
@@ -453,7 +453,8 @@ void ESolver_DoubleXC<TK, TR>::after_scf(UnitCell &ucell, const int istep, const
         ucell, *this->inp_, this->kv, this->pelec, this->dmat.dm, this->pv, this->gd, this->psi, hamilt_lcao,
         *this->dftu_, this->two_center_bundle_, this->orb_, this->pw_wfc, this->pw_rho, this->pw_big, this->sf,
         this->pw_rhod, this->locpp.vloc, this->solvent, this->rdmft_solver, this->deepks, this->exx_nao,
-        this->exx_info_, conv_esolver, this->scf_nmax_flag, is_final_step, istep, GlobalV::ofs_running);
+        this->exx_info_, conv_esolver, this->scf_nmax_flag, is_final_step, istep, GlobalV::ofs_running,
+        this->bound_ddla());
 #ifdef __MLALGO
     this->deepks.ld.pair_hr[0].reset();
     this->deepks.ld.pair_hr[1].reset();
@@ -506,7 +507,7 @@ void ESolver_DoubleXC<TK, TR>::cal_force(BaseCell &basecell, ModuleBase::matrix 
                 *this->basis_index_, this->pelec_pair_.get(), this->deepks.ld.pair_dm, this->psi,
                 this->two_center_bundle_, this->orb_, forces[side], stresses[side], this->locpp, this->sf, this->kv,
                 this->pw_rho, this->solvent, *this->dftu_, this->deepks, side_exx, &ucell.symm, side_info, cfg, nullptr,
-                nullptr);
+                nullptr, this->bound_ddla());
         }
         if (this->inp_->cal_force)
         {

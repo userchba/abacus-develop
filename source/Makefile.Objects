@@ -23,6 +23,7 @@ VPATH=./src_global:\
 ./source_base:\
 ./source_base/kernels:\
 ./source_base/module_external:\
+./source_base/module_external/la:\
 ./source_base/module_parallel:\
 ./source_base/module_container/base/core:\
 ./source_base/module_container/ATen/core:\
@@ -159,6 +160,13 @@ OBJS_BASE=assoc_laguerre.o\
     blas_connector_base.o\
     blas_connector_vector.o\
     blas_connector_matrix.o\
+    ddla_context.o\
+    ddla_linalg.o\
+    la_backend.o\
+    la_connector.o\
+    la_ddla.o\
+    la_matrix.o\
+    la_native.o\
     complexarray.o\
     complexmatrix.o\
     clebsch_gordan_coeff.o\
@@ -593,6 +601,7 @@ OBJS_HSOLVER_LCAO=hsolver_lcao.o\
       diag_lcao.o\
       diag_sk_cut.o\
       diago_scalapack.o\
+      diago_ddla.o\
       diago_lapack.o\
       diago_elpa.o\
       diago_elpa_native.o\
@@ -935,11 +944,13 @@ OBJS_LCAO=evolve_elec.o\
       force_rt_overlap.o\
       td_moving_gauge.o\
       evolve_psi.o\
+      evolve_psi_ddla.o\
       band_energy.o\
       middle_hamilt.o\
       norm_psi.o\
       propagator.o\
       propagator_cn2.o\
+      propagator_ddla.o\
       propagator_taylor.o\
       propagator_etrs.o\
       td_folding.o\

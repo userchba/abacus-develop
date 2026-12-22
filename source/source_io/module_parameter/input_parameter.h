@@ -349,6 +349,7 @@ struct Input_para
     bool init_vecpot = false;              ///< initialize the vector potential, though file or integral
     double td_print_eij = -1.0;            ///< threshold to output Eij elements
     int td_edm = 0;                        ///< 0: new edm method   1: old edm method
+    std::string td_la_backend = "default"; ///< LCAO RT-TDDFT linear algebra: default or ddla
     int propagator = 0;                    ///< method of propagator
     std::string td_exp_method = "lanczos"; ///< PW ETRS exponential backend.
     int td_exp_order = 4; ///< Fixed Taylor polynomial order.
@@ -421,6 +422,7 @@ struct Input_para
     int nvirt = 1;                              ///< the number of virtual orbitals to form the 2-particle basis (nocc + nvirt <= nbands)
     std::string xc_kernel = "LDA";              ///< exchange correlation (XC) kernel for LR-TDDFT
     std::string lr_solver = "dav";              ///< the eigensolver for LR-TDDFT
+    std::string lr_la_backend = "default";      ///< LR-TDDFT/BSE distributed linear algebra: default or ddla
     double lr_thr = 1e-2;                       ///< convergence threshold of the LR-TDDFT eigensolver
     bool out_wfc_lr = false;                    ///< whether to output the eigenvectors (excitation amplitudes) in the particle-hole basis
     bool lr_unrestricted = false;               ///< whether to use the unrestricted construction for LR-TDDFT

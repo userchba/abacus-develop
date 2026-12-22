@@ -1,6 +1,7 @@
 #include "../residual_davidson.h"
 #include "source_base/parallel_comm.h"
 
+#include <cmath>
 #include <functional>
 #include <gtest/gtest.h>
 #include <stdexcept>

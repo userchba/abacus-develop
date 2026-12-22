@@ -47,6 +47,20 @@ bool gpu_support_compiled()
 #endif
 }
 
+int get_current_device_id() {
+    int device_id = -1;
+#if defined(__CUDA)
+    if (cudaGetDevice(&device_id) != cudaSuccess) {
+        device_id = -1;
+    }
+#elif defined(__ROCM)
+    if (hipGetDevice(&device_id) != hipSuccess) {
+        device_id = -1;
+    }
+#endif
+    return device_id;
+}
+
 bool probe_gpu_availability() {
 #if defined(__CUDA)
     int device_count = 0;

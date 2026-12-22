@@ -1,6 +1,7 @@
 #include "source_hsolver/kernels/hegvd_op.h"
 
 #include <hip/hip_runtime.h>
+#include <vector>
 #include <base/macros/macros.h>
 #include <vector>
 

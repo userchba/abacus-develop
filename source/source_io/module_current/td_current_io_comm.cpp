@@ -2,6 +2,7 @@
 #include "source_base/global_function.h"
 #include "source_base/global_variable.h"
 #include "source_base/libm/libm.h"
+#include "source_base/module_external/ddla_linalg.h"
 #include "source_base/module_external/lapack_connector.h"
 #include "source_base/module_external/scalapack_connector.h"
 #include "source_base/parallel_reduce.h"
@@ -299,6 +300,34 @@ void ModuleIO::cal_velocity_basis_k(
     std::vector<std::complex<double>> h_is_ps_storage(layout.size());
     std::complex<double> *const h_is_ps = h_is_ps_storage.data();
 
+    // td_la_backend ddla on the GPU: LibDDLA handle bound to this grid; ScaLAPACK
+    // otherwise (LibDDLA on the CPU was measured slower here, on the GPU faster).
+    const char right = 'R';
+    const ModuleBase::DdlaContext *td_ddla = td_p ? td_p->ddla() : nullptr;
+    const ModuleBase::DdlaContext *ddla = ModuleBase::ddla_linalg::gpu_backend(td_ddla);
+    // LibDDLA keeps H(k), the LU factors of S(k) and H(k) S(k)^-1 in the
+    // handle's memory for the three directions of a k-point. Per direction only
+    // the folded partial_H, r and partial_S are uploaded and the velocity
+    // matrix is copied back. The five matrices are allocated once.
+    using ModuleBase::ddla_linalg::ResidentLU;
+    using ModuleBase::ddla_linalg::ResidentMatrix;
+    using Complex = std::complex<double>;
+    std::unique_ptr<ResidentMatrix<Complex>> h_dev;
+    std::unique_ptr<ResidentMatrix<Complex>> s_dev;
+    std::unique_ptr<ResidentMatrix<Complex>> h_is_dev;
+    std::unique_ptr<ResidentMatrix<Complex>> v_dev;
+    std::unique_ptr<ResidentMatrix<Complex>> r_dev;
+    std::unique_ptr<ResidentLU<Complex>> s_lu;
+    if (ddla != nullptr)
+    {
+        const int *desc = layout.desc();
+        h_dev.reset(new ResidentMatrix<Complex>(ddla, desc));
+        s_dev.reset(new ResidentMatrix<Complex>(ddla, desc));
+        h_is_dev.reset(new ResidentMatrix<Complex>(ddla, desc));
+        v_dev.reset(new ResidentMatrix<Complex>(ddla, desc));
+        r_dev.reset(new ResidentMatrix<Complex>(ddla, desc));
+    }
+
     for (size_t ik = 0; ik != kv.get_nks(); ++ik)
     {
         const int spin = hr_spin.size() == 1 ? 0 : kv.isk[ik];
@@ -325,39 +354,55 @@ void ModuleIO::cal_velocity_basis_k(
         {
             hamilt::folding_HR(sR, sk, kv.kvec_d[ik], nrow, 1);
         }
-        // 2. set inverse S(k) -> sk will be changed to sk_inv
-        const int pivot_count = nrow + layout.nb();
-        std::vector<int> ipiv(pivot_count);
-        int info = 0;
-        // 2.1 compute ipiv
-        ScalapackConnector::getrf(nlocal, nlocal, sk, 1, 1, layout.desc(), ipiv.data(), &info);
-        if (info != 0)
+        // 2. LibDDLA: LU-factor S(k) in place and set H(k) S(k)^-1, all resident;
+        //    ScaLAPACK: set inverse S(k) -> sk will be changed to sk_inv
+        if (ddla != nullptr)
         {
-            ModuleBase::WARNING_QUIT("cal_velocity_basis_k", "Could not factor the AO overlap S(k).");
+            h_dev->refresh(hk);
+            s_dev->refresh(sk);
+            s_lu.reset(new ResidentLU<Complex>(*s_dev));
+            if (s_lu->info() != 0)
+            {
+                ModuleBase::WARNING_QUIT("cal_velocity_basis_k", "Could not factor the AO overlap S(k).");
+            }
+            ModuleBase::ddla_linalg::geadd(N_char, nlocal, nlocal, one_real, *h_dev, zero_complex, *h_is_dev);
+            s_lu->solve(right, nlocal, *h_is_dev);
         }
-        int lwork = -1;
-        int liwork = -1;
-        std::vector<std::complex<double>> work(1, 0);
-        std::vector<int> iwork(1, 0);
-        // 2.2 compute work
-        ScalapackConnector::getri(
-            nlocal, sk, 1, 1, layout.desc(), ipiv.data(), work.data(), &lwork, iwork.data(), &liwork, &info);
-        if (info != 0)
+        else
         {
-            ModuleBase::WARNING_QUIT("cal_velocity_basis_k", "Could not query the AO overlap inverse workspace.");
-        }
-        lwork = work[0].real();
-        work.resize(lwork, 0);
-        liwork = iwork[0];
-        iwork.resize(liwork, 0);
-        // 2.3 compute inverse matrix of Sk
-        ScalapackConnector::getri(
-            nlocal,
-            sk, // return sk^-1
-            1, 1, layout.desc(), ipiv.data(), work.data(), &lwork, iwork.data(), &liwork, &info);
-        if (info != 0)
-        {
-            ModuleBase::WARNING_QUIT("cal_velocity_basis_k", "Could not invert the AO overlap S(k).");
+            const int pivot_count = nrow + layout.nb();
+            std::vector<int> ipiv(pivot_count);
+            int info = 0;
+            // 2.1 compute ipiv
+            ScalapackConnector::getrf(nlocal, nlocal, sk, 1, 1, layout.desc(), ipiv.data(), &info);
+            if (info != 0)
+            {
+                ModuleBase::WARNING_QUIT("cal_velocity_basis_k", "Could not factor the AO overlap S(k).");
+            }
+            int lwork = -1;
+            int liwork = -1;
+            std::vector<std::complex<double>> work(1, 0);
+            std::vector<int> iwork(1, 0);
+            // 2.2 compute work
+            ScalapackConnector::getri(
+                nlocal, sk, 1, 1, layout.desc(), ipiv.data(), work.data(), &lwork, iwork.data(), &liwork, &info);
+            if (info != 0)
+            {
+                ModuleBase::WARNING_QUIT("cal_velocity_basis_k", "Could not query the AO overlap inverse workspace.");
+            }
+            lwork = work[0].real();
+            work.resize(lwork, 0);
+            liwork = iwork[0];
+            iwork.resize(liwork, 0);
+            // 2.3 compute inverse matrix of Sk
+            ScalapackConnector::getri(
+                nlocal,
+                sk, // return sk^-1
+                1, 1, layout.desc(), ipiv.data(), work.data(), &lwork, iwork.data(), &liwork, &info);
+            if (info != 0)
+            {
+                ModuleBase::WARNING_QUIT("cal_velocity_basis_k", "Could not invert the AO overlap S(k).");
+            }
         }
         for (size_t i_alpha = 0; i_alpha != 3; ++i_alpha)
         {
@@ -399,6 +444,24 @@ void ModuleIO::cal_velocity_basis_k(
             }
             // 4. calculate <\vu,k|v_a|\mu,k> = partial_Hk + IMAG_UNIT * (Hk * Sk_inv * rk) - IMAG_UNIT * (rk * Sk_inv *
             // Hk) - Hk * Sk_inv * partial_Sk
+            if (ddla != nullptr)
+            {
+                // v = partial_Hk + i (Hk Sk^-1) rk
+                v_dev->refresh(partial_hk);
+                r_dev->refresh(rk);
+                ModuleBase::ddla_linalg::gemm(
+                    N_char, N_char, nlocal, nlocal, nlocal, one_imag, *h_is_dev, *r_dev, one_real, *v_dev);
+                // v -= i (rk Sk^-1) Hk, solving X S(k) = r(k) in place
+                s_lu->solve(right, nlocal, *r_dev);
+                ModuleBase::ddla_linalg::gemm(
+                    N_char, N_char, nlocal, nlocal, nlocal, neg_one_imag, *r_dev, *h_dev, one_real, *v_dev);
+                // v -= (Hk Sk^-1) partial_Sk
+                r_dev->refresh(partial_sk);
+                ModuleBase::ddla_linalg::gemm(
+                    N_char, N_char, nlocal, nlocal, nlocal, neg_one_real, *h_is_dev, *r_dev, one_real, *v_dev);
+                v_dev->copy_to_host(velocity_basis_k[ik][i_alpha]);
+                continue;
+            }
             // 4.1.1 Hk * Sk_inv (note 2.)
             std::fill(h_is_storage.begin(), h_is_storage.end(), zero_complex);
             ScalapackConnector::gemm(
@@ -457,7 +520,8 @@ void ModuleIO::cal_velocity_matrix(
     const Parallel_Orbitals *pv,
     const K_Vectors &kv,
     const std::vector<ModuleBase::Vector3<std::complex<double> *>> &velocity_basis_k,
-    std::vector<std::array<ModuleBase::ComplexMatrix, 3>> &velocity_k)
+    std::vector<std::array<ModuleBase::ComplexMatrix, 3>> &velocity_k,
+    const ModuleBase::DdlaContext *ddla)
 {
     ModuleBase::TITLE("ModuleIO", "cal_velocity_matrix");
     ModuleBase::timer::start("ModuleIO", "cal_velocity_matrix");
@@ -470,24 +534,56 @@ void ModuleIO::cal_velocity_matrix(
     const int nbands = PARAM.inp.nbands;
     std::complex<double> *vk_c = new std::complex<double>[pv->mo_repr_layout().size()]; // local one
     std::complex<double> *v_c = new std::complex<double>[pv->nloc_wfc];
+    // LibDDLA: C(k) is uploaded once per k-point and v * C stays in the
+    // handle's memory; per direction only v is uploaded and C^H v C copied back.
+    using ModuleBase::ddla_linalg::ResidentMatrix;
+    using Complex = std::complex<double>;
+    std::unique_ptr<ResidentMatrix<Complex>> v_dev;
+    std::unique_ptr<ResidentMatrix<Complex>> vc_dev;
+    std::unique_ptr<ResidentMatrix<Complex>> vk_dev;
+    if (ddla != nullptr)
+    {
+        ModuleBase::GlobalFunc::ZEROS(vk_c, pv->mo_repr_layout().size());
+        v_dev.reset(new ResidentMatrix<Complex>(ddla, pv->para_2d().desc()));
+        vc_dev.reset(new ResidentMatrix<Complex>(ddla, pv->desc_wfc));
+        vk_dev.reset(new ResidentMatrix<Complex>(ddla, vk_c, pv->mo_repr_layout().desc(), false));
+    }
 
     for (int ik = 0; ik < kv.get_nks(); ik++)
     {
         // 1. set C
         psi->fix_k(ik);
+        std::unique_ptr<const ResidentMatrix<Complex>> c_dev;
+        if (ddla != nullptr)
+        {
+            const Complex *c_ptr = psi[0].get_pointer();
+            c_dev.reset(new ResidentMatrix<Complex>(ddla, c_ptr, pv->desc_wfc));
+        }
         // 2. set <\Psi_{n,\mu}|v_{\mu,\nu}|\Psi_{m,\nu}> = C^\dagger_{n,\mu} * v_{\mu,\nu} * C_{\nu,m}
         for (size_t i_alpha = 0; i_alpha != 3; ++i_alpha)
         {
-            ModuleBase::GlobalFunc::ZEROS(vk_c, pv->mo_repr_layout().size());
-            ModuleBase::GlobalFunc::ZEROS(v_c, pv->nloc_wfc);
-            // v_c_{\mu,m} = v_{\mu,\nu} * C_{\nu,m}
-            ScalapackConnector::gemm(
-                N_char, N_char, nlocal, nbands, nlocal, one_real, velocity_basis_k[ik][i_alpha], 1, 1,
-                pv->para_2d().desc(), psi[0].get_pointer(), 1, 1, pv->desc_wfc, zero_complex, v_c, 1, 1, pv->desc_wfc);
-            // velocity_k_{n,m} = C^\dagger_{n,\mu} * v_c_{\mu,m}
-            ScalapackConnector::gemm(
-                C_char, N_char, nbands, nbands, nlocal, one_real, psi[0].get_pointer(), 1, 1, pv->desc_wfc, v_c, 1, 1,
-                pv->desc_wfc, zero_complex, vk_c, 1, 1, pv->mo_repr_layout().desc());
+            if (ddla != nullptr)
+            {
+                v_dev->refresh(velocity_basis_k[ik][i_alpha]);
+                ModuleBase::ddla_linalg::gemm(
+                    N_char, N_char, nlocal, nbands, nlocal, one_real, *v_dev, *c_dev, zero_complex, *vc_dev);
+                ModuleBase::ddla_linalg::gemm(
+                    C_char, N_char, nbands, nbands, nlocal, one_real, *c_dev, *vc_dev, zero_complex, *vk_dev);
+                vk_dev->copy_to_host(vk_c);
+            }
+            else
+            {
+                ModuleBase::GlobalFunc::ZEROS(vk_c, pv->mo_repr_layout().size());
+                ModuleBase::GlobalFunc::ZEROS(v_c, pv->nloc_wfc);
+                // v_c_{\mu,m} = v_{\mu,\nu} * C_{\nu,m}
+                ScalapackConnector::gemm(
+                    N_char, N_char, nlocal, nbands, nlocal, one_real, velocity_basis_k[ik][i_alpha], 1, 1,
+                    pv->para_2d().desc(), psi[0].get_pointer(), 1, 1, pv->desc_wfc, zero_complex, v_c, 1, 1, pv->desc_wfc);
+                // velocity_k_{n,m} = C^\dagger_{n,\mu} * v_c_{\mu,m}
+                ScalapackConnector::gemm(
+                    C_char, N_char, nbands, nbands, nlocal, one_real, psi[0].get_pointer(), 1, 1, pv->desc_wfc, v_c, 1, 1,
+                    pv->desc_wfc, zero_complex, vk_c, 1, 1, pv->mo_repr_layout().desc());
+            }
 
             for (int ir = 0; ir < PARAM.inp.nbands; ++ir)
             {
@@ -551,8 +647,10 @@ void ModuleIO::cal_current_comm_k(
     set_position_matrix_R(ucell, GridD, orb, pv, td_p->r_calculator, rR);
     const auto &layout = pv->para_2d();
     cal_velocity_basis_k(ucell, td_p, layout, kv, rR, sR, spin_hR, velocity_basis_k);
-    // set velocity_k
-    cal_velocity_matrix(psi, pv, kv, velocity_basis_k, velocity_k);
+    // set velocity_k, on the GPU LibDDLA handle of td_la_backend ddla if any (see cal_velocity_basis_k)
+    const ModuleBase::DdlaContext *td_ddla = td_p->ddla();
+    const ModuleBase::DdlaContext *ddla = ModuleBase::ddla_linalg::gpu_backend(td_ddla);
+    cal_velocity_matrix(psi, pv, kv, velocity_basis_k, velocity_k, ddla);
 
     // sum n and m for current_k
     for (size_t ik = 0; ik != kv.get_nks(); ++ik)

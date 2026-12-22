@@ -16,8 +16,9 @@ TD_info::TD_info(const UnitCell* ucell_in,
                  const BasisFlattenedIndexing& basis,
                  const Parallel_Blkcyclic& layout,
                  const LCAO_Orbitals& orb,
-                 const elecstate::TDFieldManager& field_manager)
-    : basis_(basis), layout_(layout), field_manager_(field_manager)
+                 const elecstate::TDFieldManager& field_manager,
+                 const ModuleBase::DdlaContext* ddla)
+    : basis_(basis), layout_(layout), field_manager_(field_manager), ddla_(ddla)
 {
     if (out_current == 2 || field_manager_.gauge() == 2)
     {

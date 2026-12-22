@@ -3,7 +3,15 @@
 
 #include "density_matrix.h"
 #include "source_base/matrix.h"
+#include "source_base/module_external/ddla_linalg.h"
 #include "source_psi/psi.h"
+
+#include <vector>
+
+namespace ModuleBase
+{
+class DdlaContext;
+}
 
 namespace module_dm
 {
@@ -43,6 +51,74 @@ void dm_from_psi(const Parallel_Orbitals* ParaV,
                 const ModuleBase::matrix& wg,
                 const psi::Psi<std::complex<double>>& wfc,
                 DensityMatrix<std::complex<double>, TR>& DM);
+
+/**
+ * @brief dm_from_psi() with a choice of backend for the distributed GEMM, Gamma-only case
+ *
+ * Same result as dm_from_psi(). With a LibDDLA handle the GEMM
+ * runs on its backend: with a GPU handle the weighted wavefunctions of every
+ * k-point are copied to the GPU and the k-point block of the density matrix
+ * is copied back.
+ *
+ * @param ddla LibDDLA handle bound to the grid of ParaV (ks_solver ddla), or
+ *             nullptr for ScaLAPACK
+ */
+void dm_from_psi(const Parallel_Orbitals* ParaV,
+                const ModuleBase::matrix& wg,
+                const psi::Psi<double>& wfc,
+                DensityMatrix<double, double>& DM,
+                const ModuleBase::DdlaContext* ddla);
+
+/**
+ * @brief dm_from_psi() with a choice of backend for the distributed GEMM, multi-k case
+ *
+ * Same result P = C diag(wg) C^H as dm_from_psi(), see the Gamma-only
+ * overload for the backend.
+ *
+ * @param ddla LibDDLA handle bound to the grid of ParaV (ks_solver ddla), or
+ *             nullptr for ScaLAPACK
+ */
+template <typename TR>
+void dm_from_psi(const Parallel_Orbitals* ParaV,
+                const ModuleBase::matrix& wg,
+                const psi::Psi<std::complex<double>>& wfc,
+                DensityMatrix<std::complex<double>, TR>& DM,
+                const ModuleBase::DdlaContext* ddla);
+
+#ifdef __MPI
+/**
+ * @brief dm_from_psi() from wavefunctions kept in the memory of a backend, Gamma-only case
+ *
+ * Same result as dm_from_psi(). wfc[ik] holds the nlocal x
+ * nbands wavefunctions of k-point ik in the row and column blocks of
+ * ParaV (for example the eigenvectors that ks_solver ddla keeps on its
+ * LibDDLA handle); all of them belong to one context. The band weights
+ * are applied and the GEMM runs where wfc is: with a GPU handle only the
+ * k-point blocks of DM are copied to the host. A null context runs on
+ * ScaLAPACK with host matrices. wfc is left unchanged.
+ *
+ * @param ParaV 2D block-cyclic distribution descriptor of the orbitals
+ * @param wg band weights, wg(ik, ib_global) for the global band index
+ * @param wfc wavefunctions of every k-point, one matrix per k-point of DM
+ * @param DM output density matrix, one block per k-point
+ */
+void dm_from_psi(const Parallel_Orbitals* ParaV,
+                const ModuleBase::matrix& wg,
+                const std::vector<ModuleBase::ddla_linalg::ResidentMatrix<double>>& wfc,
+                DensityMatrix<double, double>& DM);
+
+/**
+ * @brief dm_from_psi() from wavefunctions kept in the memory of a backend, multi-k case
+ *
+ * Same result P = C diag(wg) C^H as dm_from_psi(), see the Gamma-only
+ * overload for wfc and the backend.
+ */
+template <typename TR>
+void dm_from_psi(const Parallel_Orbitals* ParaV,
+                const ModuleBase::matrix& wg,
+                const std::vector<ModuleBase::ddla_linalg::ResidentMatrix<std::complex<double>>>& wfc,
+                DensityMatrix<std::complex<double>, TR>& DM);
+#endif
 
 /**
  * @brief Calculate one k-point block of the density matrix (Gamma-only case)

@@ -2,9 +2,11 @@
 
 #include "source_base/basis_flattened_indexing.h"
 #include "source_base/parallel_blkcyc.h"
+#include "source_base/module_external/ddla_linalg.h"
 #include "source_base/module_external/lapack_connector.h"
 #include "source_base/module_external/scalapack_connector.h"
 #include "source_base/parallel_reduce.h"
+#include "source_base/tool_quit.h"
 #include "td_folding.h"
 #include "td_info.h"
 template <>
@@ -22,6 +24,8 @@ void cal_foverlap_rt(ModuleBase::matrix& foverlap,
     assert(nlocal >= 0);
 
     TD_info* td_info = &td_state;
+    // LibDDLA context for the matrix algebra, or nullptr for ScaLAPACK.
+    const ModuleBase::DdlaContext* ddla = td_state.ddla();
     // get dS/dR_{x,y,z}
     std::vector<hamilt::HContainer<double>*> dsxr = td_info->get_grad_overlap();
     // allocate matrix
@@ -55,111 +59,144 @@ void cal_foverlap_rt(ModuleBase::matrix& foverlap,
         BlasConnector::copy(nloc, h_mat.p, inc, Htmp.data(), inc);
         BlasConnector::copy(nloc, s_mat.p, inc, Sinv.data(), inc);
 
-        std::vector<int> ipiv(nloc, 0);
-        int info = 0;
-        const int one_int = 1;
-        const std::complex<double> one_complex = {1.0, 0.0};
-        const std::complex<double> zero_complex = {0.0, 0.0};
+        if (ddla != nullptr)
+        {
+            // As below, M = P H_HG^H Sinv; tmp1 = M^H is all the host loop needs.
+            using ModuleBase::ddla_linalg::ResidentLU;
+            using ModuleBase::ddla_linalg::ResidentMatrix;
+            using Complex = std::complex<double>;
+            const int* desc = layout.desc();
+            const Complex one(1.0, 0.0);
+            const Complex zero(0.0, 0.0);
+            ResidentMatrix<Complex> m_dev(ddla, desc);
+            {
+                const Complex* density_host = tmp_dmk;
+                const Complex* h_host = Htmp.data();
+                const ResidentMatrix<Complex> density(ddla, density_host, desc);
+                const ResidentMatrix<Complex> h_dev(ddla, h_host, desc);
+                ModuleBase::ddla_linalg::gemm('N', 'C', nlocal, nlocal, nlocal, one, density, h_dev, zero, m_dev);
+            }
+            {
+                ResidentMatrix<Complex> s_dev(ddla, Sinv.data(), desc, true);
+                const ResidentLU<Complex> s_lu(s_dev);
+                if (s_lu.info() != 0)
+                {
+                    ModuleBase::WARNING_QUIT("cal_foverlap_rt", "LibDDLA pgetrf found a singular S(k)");
+                }
+                s_lu.solve('R', nlocal, m_dev);
+            }
+            ResidentMatrix<Complex> adjoint(ddla, tmp1.data(), desc, false);
+            ModuleBase::ddla_linalg::geadd('C', nlocal, nlocal, one, m_dev, zero, adjoint);
+            adjoint.copy_to_host(tmp1.data());
+        }
+        else
+        {
+            std::vector<int> ipiv(nloc, 0);
+            int info = 0;
+            const int one_int = 1;
+            const std::complex<double> one_complex = {1.0, 0.0};
+            const std::complex<double> zero_complex = {0.0, 0.0};
 
-        ScalapackConnector::getrf(nlocal, nlocal, Sinv.data(), one_int, one_int, layout.desc(), ipiv.data(), &info);
+            ScalapackConnector::getrf(nlocal, nlocal, Sinv.data(), one_int, one_int, layout.desc(), ipiv.data(), &info);
 
-        int lwork = -1;
-        int liwork = -1;
+            int lwork = -1;
+            int liwork = -1;
 
-        // if lwork == -1, then the size of work is (at least) of length 1.
-        std::vector<std::complex<double>> work(1, 0);
+            // if lwork == -1, then the size of work is (at least) of length 1.
+            std::vector<std::complex<double>> work(1, 0);
 
-        // if liwork = -1, then the size of iwork is (at least) of length 1.
-        std::vector<int> iwork(1, 0);
+            // if liwork = -1, then the size of iwork is (at least) of length 1.
+            std::vector<int> iwork(1, 0);
 
-        ScalapackConnector::getri(nlocal,
-                                  Sinv.data(),
-                                  one_int,
-                                  one_int,
-                                  layout.desc(),
-                                  ipiv.data(),
-                                  work.data(),
-                                  &lwork,
-                                  iwork.data(),
-                                  &liwork,
-                                  &info);
+            ScalapackConnector::getri(nlocal,
+                                      Sinv.data(),
+                                      one_int,
+                                      one_int,
+                                      layout.desc(),
+                                      ipiv.data(),
+                                      work.data(),
+                                      &lwork,
+                                      iwork.data(),
+                                      &liwork,
+                                      &info);
 
-        lwork = work[0].real();
-        work.resize(lwork, 0);
-        liwork = iwork[0];
-        iwork.resize(liwork, 0);
+            lwork = work[0].real();
+            work.resize(lwork, 0);
+            liwork = iwork[0];
+            iwork.resize(liwork, 0);
 
-        ScalapackConnector::getri(nlocal,
-                                  Sinv.data(),
-                                  one_int,
-                                  one_int,
-                                  layout.desc(),
-                                  ipiv.data(),
-                                  work.data(),
-                                  &lwork,
-                                  iwork.data(),
-                                  &liwork,
-                                  &info);
+            ScalapackConnector::getri(nlocal,
+                                      Sinv.data(),
+                                      one_int,
+                                      one_int,
+                                      layout.desc(),
+                                      ipiv.data(),
+                                      work.data(),
+                                      &lwork,
+                                      iwork.data(),
+                                      &liwork,
+                                      &info);
 
-        const char N_char = 'N';
-        const char C_char = 'C';
+            const char N_char = 'N';
+            const char C_char = 'C';
 
-        // The slow-ion hybrid-gauge overlap force contains
-        // 2 Re Tr[P H_HG^H S^-1 D_I]. P = C W C^H is already in AO
-        // order. H_HG generally is not Hermitian in an electric field.
-        ScalapackConnector::gemm(N_char,
-                                 C_char,
-                                 nlocal,
-                                 nlocal,
-                                 nlocal,
-                                 one_complex,
-                                 tmp_dmk,
-                                 one_int,
-                                 one_int,
-                                 layout.desc(),
-                                 Htmp.data(),
-                                 one_int,
-                                 one_int,
-                                 layout.desc(),
-                                 zero_complex,
-                                 tmp1.data(),
-                                 one_int,
-                                 one_int,
-                                 layout.desc());
+            // The slow-ion hybrid-gauge overlap force contains
+            // 2 Re Tr[P H_HG^H S^-1 D_I]. P = C W C^H is already in AO
+            // order. H_HG generally is not Hermitian in an electric field.
+            ScalapackConnector::gemm(N_char,
+                                     C_char,
+                                     nlocal,
+                                     nlocal,
+                                     nlocal,
+                                     one_complex,
+                                     tmp_dmk,
+                                     one_int,
+                                     one_int,
+                                     layout.desc(),
+                                     Htmp.data(),
+                                     one_int,
+                                     one_int,
+                                     layout.desc(),
+                                     zero_complex,
+                                     tmp1.data(),
+                                     one_int,
+                                     one_int,
+                                     layout.desc());
 
-        ScalapackConnector::gemm(N_char,
-                                 N_char,
-                                 nlocal,
-                                 nlocal,
-                                 nlocal,
-                                 one_complex,
-                                 tmp1.data(),
-                                 one_int,
-                                 one_int,
-                                 layout.desc(),
-                                 Sinv.data(),
-                                 one_int,
-                                 one_int,
-                                 layout.desc(),
-                                 zero_complex,
-                                 tmp2.data(),
-                                 one_int,
-                                 one_int,
-                                 layout.desc());
+            ScalapackConnector::gemm(N_char,
+                                     N_char,
+                                     nlocal,
+                                     nlocal,
+                                     nlocal,
+                                     one_complex,
+                                     tmp1.data(),
+                                     one_int,
+                                     one_int,
+                                     layout.desc(),
+                                     Sinv.data(),
+                                     one_int,
+                                     one_int,
+                                     layout.desc(),
+                                     zero_complex,
+                                     tmp2.data(),
+                                     one_int,
+                                     one_int,
+                                     layout.desc());
 
-        // M = P H_HG^H Sinv. Reuse tmp1 for M^H so its columns align with the folded derivatives.
-        ScalapackConnector::tranc(nlocal,
-                                  nlocal,
-                                  one_complex,
-                                  tmp2.data(),
-                                  one_int,
-                                  one_int,
-                                  layout.desc(),
-                                  zero_complex,
-                                  tmp1.data(),
-                                  one_int,
-                                  one_int,
-                                  layout.desc());
+            // M = P H_HG^H Sinv. Reuse tmp1 for M^H so its columns align with the folded derivatives.
+            ScalapackConnector::tranc(nlocal,
+                                      nlocal,
+                                      one_complex,
+                                      tmp2.data(),
+                                      one_int,
+                                      one_int,
+                                      layout.desc(),
+                                      zero_complex,
+                                      tmp1.data(),
+                                      one_int,
+                                      one_int,
+                                      layout.desc());
+        }
 
         for (int dir = 0; dir < 3; ++dir)
         {

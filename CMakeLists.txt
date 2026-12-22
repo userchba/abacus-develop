@@ -86,11 +86,12 @@ cmake_dependent_option(ENABLE_GREENX_MINIMAX
                        "Enable the external GreenX minimax API for Delta-Sternheimer"
                        OFF "ENABLE_LCAO;ENABLE_MPI;ENABLE_LIBRI" OFF)
 set(GREENX_DIR "" CACHE PATH "GreenX installation prefix or CMake package directory")
-cmake_dependent_option(ENABLE_DDLA "LibDDLA LCAO eigensolver" OFF "ENABLE_MPI;ENABLE_LCAO" OFF)
 cmake_dependent_option(ENABLE_GDLA "LibGDLA periodic HSE exchange" OFF "ENABLE_LIBRI;ENABLE_LCAO;ENABLE_MPI" OFF)
 cmake_dependent_option(ENABLE_PEXSI "Enable PEXSI for LCAO" OFF
                        "ENABLE_LCAO;ENABLE_MPI" OFF)
 cmake_dependent_option(ENABLE_MLALGO "Enable the machine learning algorithms"
+                       OFF "ENABLE_LCAO;ENABLE_MPI" OFF)
+cmake_dependent_option(ENABLE_DDLA "Enable LibDDLA distributed linear algebra"
                        OFF "ENABLE_LCAO;ENABLE_MPI" OFF)
 
 # Two-center FFT is only used in LCAO
@@ -659,7 +660,10 @@ if(ENABLE_LIBRI)
 endif()
 
 if(ENABLE_DDLA OR ENABLE_GDLA)
+  # The LibDDLA public headers need only C++11; ddla::ddla carries that requirement.
+  # 0.0.7: LU pivot arrays are in the memory of the handle's backend.
   find_package(LibDDLA 0.0.7 REQUIRED CONFIG)
+  message(STATUS "Found LibDDLA ${LibDDLA_VERSION}: ${LibDDLA_DIR}")
 endif()
 if(ENABLE_GDLA)
   find_package(LibGDLA CONFIG REQUIRED)

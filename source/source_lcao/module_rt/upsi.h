@@ -15,6 +15,11 @@
 
 class Parallel_Blkcyclic; // Defined in source/source_base/parallel_blkcyc.h
 
+namespace ModuleBase
+{
+class DdlaContext;
+}
+
 namespace module_rt
 {
 #ifdef __MPI
@@ -32,6 +37,7 @@ namespace module_rt
  */
 void upsi(const Parallel_Blkcyclic& matrix_layout,
           const Parallel_Blkcyclic& wfc_layout,
+          const ModuleBase::DdlaContext* ddla,
           const int nband,
           const int nlocal,
           const std::complex<double>* U_operator,

@@ -1,7 +1,7 @@
 #include "vxc_op_tools.h"
 
 #include "source_base/formatter.h"
-#include "source_base/module_external/scalapack_connector.h"
+#include "source_base/module_external/la/la_connector.h"
 #include "source_base/module_out/filename.h"
 #include "source_io/module_output/provenance_header.h"
 
@@ -34,28 +34,58 @@ std::vector<T> cVc(const T* V,
     const T alpha = static_cast<T>(1.0);
     const T beta = static_cast<T>(0.0);
 #ifdef __MPI
-    const int i1 = 1;
-    ScalapackConnector::gemm(transa, transb,
-        nbasis, nbands, nbasis,
-        alpha, V, i1, i1, pv.para_2d().desc(),
-        c, i1, i1, pv.desc_wfc,
-        beta, Vc.data(), i1, i1, pv.desc_wfc);
+    const ModuleBase::LaDesc ao(pv.para_2d().desc(), nullptr);
+    const ModuleBase::LaDesc wfc(pv.desc_wfc, nullptr);
+    const ModuleBase::LaDesc mo(p2d.desc(), nullptr);
+    ModuleBase::LaConnector::pgemm(transa, transb, nbasis, nbands, nbasis,
+        alpha, V, ao, c, wfc, beta, Vc.data(), wfc);
 #else
     container::BlasConnector::gemm(transa, transb, nbasis, nbands, nbasis, alpha, V, nbasis, c, nbasis, beta, Vc.data(), nbasis);
 #endif
     std::vector<T> cVc_result(p2d.size(), 0.0);
     transa = (std::is_same<T, double>::value ? 'T' : 'C');
 #ifdef __MPI
-    ScalapackConnector::gemm(transa, transb,
-        nbands, nbands, nbasis,
-        alpha, c, i1, i1, pv.desc_wfc,
-        Vc.data(), i1, i1, pv.desc_wfc,
-        beta, cVc_result.data(), i1, i1, p2d.desc());
+    ModuleBase::LaConnector::pgemm(transa, transb, nbands, nbands, nbasis,
+        alpha, c, wfc, Vc.data(), wfc, beta, cVc_result.data(), mo);
 #else
     container::BlasConnector::gemm(transa, transb, nbands, nbands, nbasis, alpha, c, nbasis, Vc.data(), nbasis, beta, cVc_result.data(), nbasis);
 #endif
     return cVc_result;
 }
+
+template <typename T>
+std::vector<T> cVc(const T* V, const T* c, const int nbasis, const int nbands,
+                   const Parallel_Orbitals& pv, const Parallel_Blkcyclic& p2d,
+                   const ModuleBase::DdlaContext* ddla)
+{
+    if (ddla == nullptr)
+    {
+        return cVc(V, c, nbasis, nbands, pv, p2d);
+    }
+#ifdef __MPI
+    const ModuleBase::LaBackend backend(ddla);
+    const ModuleBase::LaDesc ao(pv.para_2d().desc(), &backend);
+    const ModuleBase::LaDesc wfc(pv.desc_wfc, &backend);
+    const ModuleBase::LaDesc mo(p2d.desc(), &backend);
+    const ModuleBase::LaHostMatrix<T> potential(ao, V);
+    const ModuleBase::LaHostMatrix<T> coefficients(wfc, c);
+    ModuleBase::LaHostMatrix<T> vc(wfc);
+    std::vector<T> result(p2d.size(), T(0.0));
+    ModuleBase::LaHostMatrix<T> output(mo, result.data(), false);
+    const T one = T(1.0);
+    const T zero = T(0.0);
+    const char adjoint = std::is_same<T, double>::value ? 'T' : 'C';
+    ModuleBase::LaConnector::pgemm('N', 'N', nbasis, nbands, nbasis,
+        one, potential.data(), ao, coefficients.data(), wfc, zero, vc.data(), wfc);
+    ModuleBase::LaConnector::pgemm(adjoint, 'N', nbands, nbands, nbasis,
+        one, coefficients.data(), wfc, vc.data(), wfc, zero, output.data(), mo);
+    output.copy_to_host(result.data());
+    return result;
+#else
+    return cVc(V, c, nbasis, nbands, pv, p2d);
+#endif
+}
+
 
 template <typename T>
 double all_band_energy(const int ik,
@@ -166,6 +196,12 @@ std::string build_eband_header(const int istep,
 // Explicit template instantiations
 template std::vector<double> cVc<double>(const double*, const double*, const int, const int, const Parallel_Orbitals&, const Parallel_Blkcyclic&);
 template std::vector<std::complex<double>> cVc<std::complex<double>>(const std::complex<double>*, const std::complex<double>*, const int, const int, const Parallel_Orbitals&, const Parallel_Blkcyclic&);
+
+template std::vector<double> cVc<double>(const double*, const double*, const int, const int,
+    const Parallel_Orbitals&, const Parallel_Blkcyclic&, const ModuleBase::DdlaContext*);
+template std::vector<std::complex<double>> cVc<std::complex<double>>(
+    const std::complex<double>*, const std::complex<double>*, const int, const int,
+    const Parallel_Orbitals&, const Parallel_Blkcyclic&, const ModuleBase::DdlaContext*);
 
 template double all_band_energy<double>(const int, const std::vector<double>&, const Parallel_Blkcyclic&, const ModuleBase::matrix&);
 template double all_band_energy<std::complex<double>>(const int, const std::vector<std::complex<double>>&, const Parallel_Blkcyclic&, const ModuleBase::matrix&);

@@ -62,3 +62,86 @@ add_test(
   COMMAND ${BASH} blacs_connector_test.sh
           "$<TARGET_FILE:MODULE_BASE_blacs_connector>"
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+# This target also verifies the native path with DDLA entirely unavailable.
+addtest(
+  TARGET MODULE_BASE_ddla_resident
+  LIBS parameter base device ${BLACS_LIB}
+  SOURCES ../unittests/test_ddla_linalg_resident.cpp ../test/mpi_test_main.cpp
+          ${ABACUS_SOURCE_DIR}/source_basis/module_ao/parallel_orbitals.cpp)
+if(ENABLE_DDLA)
+  target_link_libraries(MODULE_BASE_ddla_resident PRIVATE ddla::ddla)
+endif()
+foreach(rank_count IN ITEMS 2 4 6)
+  add_test(
+    NAME MODULE_BASE_ddla_resident_np${rank_count}
+    COMMAND
+      ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${rank_count}
+      ${MPIEXEC_PREFLAGS} $<TARGET_FILE:MODULE_BASE_ddla_resident>
+      ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(
+    MODULE_BASE_ddla_resident_np${rank_count}
+    PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1"
+               PROCESSORS "${rank_count}" TIMEOUT 120)
+endforeach()
+
+# Every LaConnector operation on every kind this build has, against
+# ScaLAPACK; also runs with DDLA and CUDA unavailable (native only).
+# As for the abacus executable (source/CMakeLists.txt): with ROCm, or LibDDLA
+# without CUDA, the selected ScaLAPACK/LAPACK/BLAS come first, before the
+# vendor solver libraries whose own BLAS/LAPACK copies would interpose.
+set(LA_CONNECTOR_MATH_FIRST)
+if((USE_ROCM OR (ENABLE_DDLA AND NOT USE_CUDA))
+   AND NOT
+       (MKL_FOUND
+        OR USE_KML
+        OR USE_SW
+        OR USE_DSP))
+  set(LA_CONNECTOR_MATH_FIRST ${ScaLAPACK_LIBRARIES} ${LAPACK_LIBRARIES}
+                              ${BLAS_LIBRARIES})
+endif()
+addtest(
+  TARGET MODULE_BASE_la_connector
+  LIBS ${LA_CONNECTOR_MATH_FIRST} parameter base device ${BLACS_LIB}
+  SOURCES ../unittests/test_la_connector.cpp)
+if(ENABLE_DDLA)
+  target_link_libraries(MODULE_BASE_la_connector PRIVATE ddla::ddla)
+endif()
+foreach(rank_count IN ITEMS 1 4 6)
+  add_test(
+    NAME MODULE_BASE_la_connector_np${rank_count}
+    COMMAND
+      ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${rank_count}
+      ${MPIEXEC_PREFLAGS} $<TARGET_FILE:MODULE_BASE_la_connector>
+      ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(
+    MODULE_BASE_la_connector_np${rank_count}
+    PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1"
+               PROCESSORS "${rank_count}" TIMEOUT 300)
+endforeach()
+
+if(ENABLE_DDLA)
+  addtest(
+    TARGET MODULE_BASE_ddla_context
+    LIBS parameter base device ddla::ddla
+    SOURCES ../unittests/test_ddla_context.cpp)
+  addtest(
+    TARGET MODULE_BASE_ddla_linalg
+    LIBS parameter base device ddla::ddla
+    SOURCES ../unittests/test_ddla_linalg.cpp
+            ${ABACUS_SOURCE_DIR}/source_basis/module_ao/parallel_orbitals.cpp)
+  foreach(ddla_test IN ITEMS MODULE_BASE_ddla_context MODULE_BASE_ddla_linalg)
+    foreach(rank_count IN ITEMS 2 4 6)
+      add_test(
+        NAME ${ddla_test}_np${rank_count}
+        COMMAND
+          ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${rank_count}
+          ${MPIEXEC_PREFLAGS} $<TARGET_FILE:${ddla_test}> ${MPIEXEC_POSTFLAGS}
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+      set_tests_properties(
+        ${ddla_test}_np${rank_count}
+        PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1"
+                   PROCESSORS "${rank_count}" TIMEOUT 120)
+    endforeach()
+  endforeach()
+endif()

@@ -8,6 +8,7 @@
 #include "source_base/module_device/memory_op.h"           // memory operations
 #include "source_hamilt/hamilt.h"
 #include "source_lcao/module_rt/band_energy.h"
+#include "source_lcao/module_rt/evolve_psi_ddla.h"
 #include "source_lcao/module_rt/gather_mat.h" // MPI gathering and distributing functions
 #include "source_hsolver/kernels/cublasmp_context.h"
 #include "source_lcao/module_rt/td_moving_gauge.h"
@@ -136,6 +137,11 @@ inline void print_tensor_data<std::complex<double>>(const ct::Tensor& tensor, co
 
 //------------------------ Debugging utility function ------------------------//
 
+namespace ModuleBase
+{
+class DdlaContext;
+}
+
 namespace module_rt
 {
 template <typename Device = base_device::DEVICE_CPU>
@@ -169,10 +175,12 @@ class Evolve_elec
                           const int propagator,
                           const bool use_tensor,
                           const bool use_lapack,
+                          const ModuleBase::DdlaContext* ddla,
                           module_rt::TD_MovingGauge* td_mg,
                           const UnitCell* ucell,
                           const std::vector<ModuleBase::Vector3<double>>& kvec_d,
-                          const bool use_td_moving_gauge);
+                          const bool use_td_moving_gauge,
+                          ResidentPropagation* resident = nullptr);
 
     // ct_device_type = ct::DeviceType::CpuDevice or ct::DeviceType::GpuDevice
     static ct::DeviceType ct_device_type;

@@ -14,6 +14,18 @@
 
 class Parallel_Blkcyclic; // Defined in source/source_base/parallel_blkcyc.h
 
+namespace ModuleBase
+{
+class DdlaContext;
+#ifdef __MPI
+namespace ddla_linalg
+{
+template <typename T>
+class ResidentMatrix;
+}
+#endif
+}
+
 namespace module_rt
 {
 //--------------------------------- Utility function ---------------------------------//
@@ -57,6 +69,45 @@ class Propagator
                             std::ofstream& ofs_running,
                             const int print_matrix) const;
 
+    /**
+     *  @brief compute propagator with LibDDLA on the grid bound to ddla
+     *
+     * Supports Crank-Nicolson (ptype 0), 4th-order Taylor (1) and ETRS (2).
+     *
+     * @param[in] nlocal number of orbitals
+     * @param[in] Stmp overlap matrix
+     * @param[in] Htmp H(t+dt/2) or H(t+dt)
+     * @param[in] H_laststep H(t), used by ETRS
+     * @param[in] ddla LibDDLA handle bound to ParaV's process grid
+     * @param[in] print_matirx print internal matrix or not
+     * @param[out] U_operator operator of propagator
+     */
+    void compute_propagator_ddla(const int nlocal,
+                                 const std::complex<double>* Stmp,
+                                 const std::complex<double>* Htmp,
+                                 const std::complex<double>* H_laststep,
+                                 std::complex<double>* U_operator,
+                                 const ModuleBase::DdlaContext& ddla,
+                                 std::ofstream& ofs_running,
+                                 const int print_matrix) const;
+
+    /**
+     *  @brief compute the propagator from matrices in the memory of a LibDDLA handle
+     *
+     * Same operations as compute_propagator_ddla without any host transfer:
+     * Crank-Nicolson (ptype 0) solves (S + i*dt/4*H) U = (S - i*dt/4*H) with
+     * one LU factorization, Taylor (1) and ETRS (2) solve S X = -i*dt*c*H with
+     * one LU factorization of S and sum the series in place.
+     *
+     * @param[in] overlap S, layout ParaV->para_2d()
+     * @param[in] hamiltonian H(t+dt/2) or H(t+dt)
+     * @param[in] previous_hamiltonian H(t), read by ETRS only
+     * @param[out] U_operator operator of propagator, same layout and context
+     */
+    void compute_propagator_resident(const ModuleBase::ddla_linalg::ResidentMatrix<std::complex<double>>& overlap,
+                                     const ModuleBase::ddla_linalg::ResidentMatrix<std::complex<double>>& hamiltonian,
+                                     const ModuleBase::ddla_linalg::ResidentMatrix<std::complex<double>>* previous_hamiltonian,
+                                     ModuleBase::ddla_linalg::ResidentMatrix<std::complex<double>>& U_operator) const;
     template <typename Device>
     void compute_propagator_tensor(const int nlocal,
                                    const ct::Tensor& Stmp,
@@ -109,6 +160,20 @@ class Propagator
                                               const int print_matrix) const;
 
     /**
+     *  @brief compute the Crank-Nicolson propagator with LibDDLA
+     *
+     * Same result as compute_propagator_cn2, but U is obtained from one
+     * distributed LU solve (S + i*dt/4*H) U = (S - i*dt/4*H) instead of an
+     * explicit inverse followed by a matrix product.
+     */
+    void compute_propagator_cn2_ddla(const int nlocal,
+                                     const std::complex<double>* Stmp,
+                                     const std::complex<double>* Htmp,
+                                     std::complex<double>* U_operator,
+                                     const ModuleBase::DdlaContext& ddla,
+                                     std::ofstream& ofs_running,
+                                     const int print_matrix) const;
+    /**
      *  @brief compute propagator of method 4th Taylor
      *
      * @param[in] nlocal number of orbitals
@@ -116,6 +181,7 @@ class Propagator
      * @param[in] Htmp H(t+dt/2) or H(t+dt)
      * @param[in] print_matirx print internal matrix or not
      * @param[in] tag a parametre different for 4th Taylor and ETRS
+     * @param[in] ddla LibDDLA context, or nullptr for ScaLAPACK
      * @param[out] U_operator operator of propagator
      */
     void compute_propagator_taylor(const int nlocal,
@@ -124,7 +190,8 @@ class Propagator
                                    std::complex<double>* U_operator,
                                    std::ofstream& ofs_running,
                                    const int print_matrix,
-                                   const int tag) const;
+                                   const int tag,
+                                   const ModuleBase::DdlaContext* ddla) const;
 
     /**
      *  @brief compute propagator of method ETRS
@@ -134,6 +201,7 @@ class Propagator
      * @param[in] Htmp H(t+dt/2) or H(t+dt)
      * @param[in] H_laststep H(t)
      * @param[in] print_matirx print internal matrix or not
+     * @param[in] ddla LibDDLA context, or nullptr for ScaLAPACK
      * @param[out] U_operator operator of propagator
      */
     void compute_propagator_etrs(const int nlocal,
@@ -142,7 +210,8 @@ class Propagator
                                  const std::complex<double>* H_laststep,
                                  std::complex<double>* U_operator,
                                  std::ofstream& ofs_running,
-                                 const int print_matrix) const;
+                                 const int print_matrix,
+                                 const ModuleBase::DdlaContext* ddla) const;
 #endif // __MPI
 };
 } // namespace module_rt

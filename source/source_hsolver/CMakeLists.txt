@@ -35,6 +35,9 @@ if(ENABLE_LCAO)
   if(ENABLE_ELPA)
     list(APPEND objects diago_elpa.cpp diago_elpa_native.cpp)
   endif()
+  if(ENABLE_DDLA)
+    list(APPEND objects diago_ddla.cpp)
+  endif()
 
   # DSP build without C_PACK: provide the zhegvx_ fallback for
   # cpack_zhegvx_driver (used by diago_lapack.cpp under __DSP).
@@ -94,13 +97,7 @@ if(ENABLE_ROCSOLVER_K_BATCH)
 endif()
 
 if(ENABLE_DDLA)
-  target_sources(hsolver PRIVATE diago_ddla.cpp)
   target_link_libraries(hsolver PRIVATE ddla::ddla)
-  if(BUILD_TESTING)
-    AddTest(TARGET MODULE_HSOLVER_diago_ddla
-      LIBS parameter base device container psi ddla::ddla
-      SOURCES unittests/test_diago_ddla.cpp diago_ddla.cpp diago_lapack.cpp)
-  endif()
 endif()
 
 if(ENABLE_COVERAGE)

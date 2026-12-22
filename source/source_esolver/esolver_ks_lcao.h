@@ -2,6 +2,10 @@
 #define ESOLVER_KS_LCAO_H
 
 #include "esolver_ks.h"
+#include "source_base/module_external/ddla_context.h"
+#ifdef __DDLA
+#include "source_hsolver/diago_ddla.h"
+#endif
 #include "source_basis/module_nao/two_center_bundle.h" // nao basis
 #include "source_cell/record_adj.h"                    // adjacent atoms
 #include "source_hamilt/module_gint/gint_info.h"
@@ -55,6 +59,10 @@ class ESolver_KS_LCAO : public ESolver_KS
   protected:
     //! Optional solver-owned RT state passed to LCAO consumers.
     virtual TD_info *get_td_info() const { return nullptr; }
+
+    //! The LibDDLA handle of this run (ks_solver ddla or td_la_backend ddla),
+    //! bound to the grid of pv; nullptr when none is bound.
+    const ModuleBase::DdlaContext* bound_ddla() const;
 
     //! Prepare an ionic step using istep for both initialization and initial-state output.
     virtual void before_scf(UnitCell &ucell, const int istep) override;
@@ -111,6 +119,19 @@ class ESolver_KS_LCAO : public ESolver_KS
 
     //! Canonical global ordering and atom slices of the LCAO basis.
     std::unique_ptr<BasisFlattenedIndexing> basis_index_;
+#ifdef __DDLA
+    //! LibDDLA handle on the grid of pv, bound on first use by ks_solver ddla
+    //! or td_la_backend ddla and kept for the whole run. Declared after pv so
+    //! that it is released before pv.
+    ModuleBase::DdlaContext ddla_ctx_;
+
+    //! ks_solver ddla with kpar 1: the Cholesky factors of S(k) and the
+    //! eigenvectors kept in the memory of ddla_ctx_ between the SCF iterations
+    //! of one ionic step. Released when the Hamiltonian (and so S) is rebuilt
+    //! in before_scf() and after the SCF loop; declared after ddla_ctx_ so that
+    //! it is released before the handle.
+    hsolver::DdlaResidency<TK> ddla_resident_;
+#endif
 
     //! GintInfo: used to store basic grid-integration information for module_gint
     std::unique_ptr<ModuleGint::GintInfo> gint_info_;

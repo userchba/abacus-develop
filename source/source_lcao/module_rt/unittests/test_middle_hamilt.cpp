@@ -2,7 +2,7 @@
 
 #include "source_base/parallel_blkcyc.h"
 #include "source_base/global_variable.h" // GlobalV::ofs_running
-#include "tddft_test.h"
+#include "../test/tddft_test.h"
 
 #include <gtest/gtest.h>
 #include <source_base/module_external/scalapack_connector.h>
@@ -58,7 +58,7 @@ TEST(MiddleHamiltTest, testMiddleHamilt)
     }
 
     // Call the function
-    module_rt::half_Hmatrix(layout, nband, nlocal, Htmp, Stmp, Hlaststep, Slaststep, GlobalV::ofs_running, print_matrix);
+    module_rt::half_Hmatrix(layout, nullptr, nband, nlocal, Htmp, Stmp, Hlaststep, Slaststep, GlobalV::ofs_running, print_matrix);
 
     // Check the results
     EXPECT_NEAR(Htmp[0].real(), 1.0, doublethreshold);

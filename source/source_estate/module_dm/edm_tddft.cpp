@@ -1,9 +1,11 @@
 #include "edm_tddft.h"
 
 #include "source_base/module_external/blas_connector.h"
+#include "source_base/module_external/ddla_linalg.h"
 #include "source_base/module_external/lapack_connector.h"
 #include "source_base/module_external/scalapack_connector.h"
 #include "source_base/timer.h"
+#include "source_base/tool_quit.h"
 #include "source_base/tool_title.h"
 
 #include <cassert>
@@ -11,12 +13,22 @@
 
 namespace module_dm
 {
-// use the original formula (Hamiltonian matrix) to calculate energy density matrix
 void edm_tddft(const Parallel_Blkcyclic& layout,
                const ModuleBase::MatrixBlock<std::complex<double>>& h_mat,
                const ModuleBase::MatrixBlock<std::complex<double>>& s_mat,
                std::complex<double>* dmk,
                ModuleBase::ComplexMatrix& edmk)
+{
+    edm_tddft(layout, h_mat, s_mat, dmk, edmk, nullptr);
+}
+
+// use the original formula (Hamiltonian matrix) to calculate energy density matrix
+void edm_tddft(const Parallel_Blkcyclic& layout,
+               const ModuleBase::MatrixBlock<std::complex<double>>& h_mat,
+               const ModuleBase::MatrixBlock<std::complex<double>>& s_mat,
+               std::complex<double>* dmk,
+               ModuleBase::ComplexMatrix& edmk,
+               const ModuleBase::DdlaContext* ddla)
 {
     ModuleBase::TITLE("elecstate", "edm_tddft");
     ModuleBase::timer::start("TD_Efficiency", "edm_tddft");
@@ -32,6 +44,40 @@ void edm_tddft(const Parallel_Blkcyclic& layout,
     const int nrow = layout.nrloc();
 
     edmk.create(ncol, nrow);
+    if (ddla != nullptr)
+    {
+        using Complex = std::complex<double>;
+        using ModuleBase::ddla_linalg::ResidentLU;
+        using ModuleBase::ddla_linalg::ResidentMatrix;
+        const int* desc = layout.desc();
+        const Complex one(1.0, 0.0);
+        const Complex zero(0.0, 0.0);
+        const Complex half(0.5, 0.0);
+        // left = Sinv * H, solved in place on a scratch copy of H.
+        std::vector<Complex> h_copy(h_mat.p, h_mat.p + nloc);
+        ResidentMatrix<Complex> left(ddla, h_copy.data(), desc, true);
+        {
+            std::vector<Complex> s_copy(s_mat.p, s_mat.p + nloc);
+            ResidentMatrix<Complex> overlap(ddla, s_copy.data(), desc, true);
+            const ResidentLU<Complex> factor(overlap);
+            if (factor.info() != 0)
+            {
+                ModuleBase::WARNING_QUIT("module_dm::edm_tddft", "LibDDLA pgetrf found a singular S(k)");
+            }
+            factor.solve('L', nlocal, left);
+        }
+        // X = (Sinv * H) P, and the energy density matrix is (X + X^H) / 2.
+        const Complex* density_host = dmk;
+        const ResidentMatrix<Complex> density(ddla, density_host, desc);
+        ResidentMatrix<Complex> product(ddla, desc);
+        ModuleBase::ddla_linalg::gemm('N', 'N', nlocal, nlocal, nlocal, one, left, density, zero, product);
+        ResidentMatrix<Complex> result(ddla, edmk.c, desc, false);
+        ModuleBase::ddla_linalg::geadd('N', nlocal, nlocal, half, product, zero, result);
+        ModuleBase::ddla_linalg::geadd('C', nlocal, nlocal, half, product, one, result);
+        result.copy_to_host(edmk.c);
+        ModuleBase::timer::end("TD_Efficiency", "edm_tddft");
+        return;
+    }
     std::vector<std::complex<double>> Sinv_vec(nloc);
     std::vector<std::complex<double>> tmp_vec(nloc);
     std::complex<double>* Sinv = Sinv_vec.data();
@@ -148,6 +194,7 @@ void edm_tddft(const Parallel_Blkcyclic& layout,
 
 #else
     // for serial version
+    (void)ddla;
     edmk.create(layout.ncloc(), layout.nrloc());
     ModuleBase::ComplexMatrix Sinv(nlocal, nlocal);
     ModuleBase::ComplexMatrix Htmp(nlocal, nlocal);

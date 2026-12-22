@@ -14,6 +14,11 @@
 
 class Parallel_Blkcyclic; // Defined in source/source_base/parallel_blkcyc.h
 
+namespace ModuleBase
+{
+class DdlaContext;
+}
+
 namespace module_rt
 {
 #ifdef __MPI
@@ -29,6 +34,7 @@ namespace module_rt
  * @param[out] Htmp H(t+dt/2)
  */
 void half_Hmatrix(const Parallel_Blkcyclic& layout,
+                  const ModuleBase::DdlaContext* ddla,
                   const int nband,
                   const int nlocal,
                   std::complex<double>* Htmp,

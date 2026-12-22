@@ -4,6 +4,7 @@
 #include "source_base/global_function.h"
 #include "source_base/module_container/ATen/kernels/blas.h"
 #include "source_base/module_device/memory_op.h"
+#include "source_base/module_external/ddla_linalg.h"
 #include "source_base/module_external/scalapack_connector.h"
 
 #ifdef __CUBLASMP
@@ -51,31 +52,13 @@ inline int globalIndex(int localindex, int nblk, int nprocs, int myproc)
     return gIndex;
 }
 
-void compute_ekb(const Parallel_Blkcyclic& matrix_layout,
-                 const Parallel_Blkcyclic& wfc_layout,
-                 const Parallel_Blkcyclic& mo_repr_layout,
-                 const int nband,
-                 const int nlocal,
-                 const std::complex<double>* Htmp,
-                 const std::complex<double>* psi_k,
-                 double* ekb,
-                 std::ofstream& ofs_running,
-                 const EijOutputInfo& output_info)
+void ekb_from_eij(const Parallel_Blkcyclic& mo_repr_layout,
+                  const int nband,
+                  std::complex<double>* mo_hamilt,
+                  double* ekb,
+                  std::ofstream& ofs_running,
+                  const EijOutputInfo& output_info)
 {
-    assert(wfc_layout.size() > 0 && matrix_layout.size() > 0 && mo_repr_layout.size() > 0);
-
-    std::complex<double>* tmp1 = new std::complex<double>[wfc_layout.size()];
-    ModuleBase::GlobalFunc::ZEROS(tmp1, wfc_layout.size());
-
-    std::complex<double>* mo_hamilt = new std::complex<double>[mo_repr_layout.size()];
-    ModuleBase::GlobalFunc::ZEROS(mo_hamilt, mo_repr_layout.size());
-
-    ScalapackConnector::
-        gemm('N', 'N', nlocal, nband, nlocal, 1.0, Htmp, 1, 1, matrix_layout.desc(), psi_k, 1, 1, wfc_layout.desc(), 0.0, tmp1, 1, 1, wfc_layout.desc());
-
-    ScalapackConnector::
-        gemm('C', 'N', nband, nband, nlocal, 1.0, psi_k, 1, 1, wfc_layout.desc(), tmp1, 1, 1, wfc_layout.desc(), 0.0, mo_hamilt, 1, 1, mo_repr_layout.desc());
-
     if (output_info.threshold >= 0.0)
     {
         gather_eij(mo_repr_layout, nband, mo_hamilt, output_info, ofs_running);
@@ -122,9 +105,62 @@ void compute_ekb(const Parallel_Blkcyclic& matrix_layout,
     } // loop iprow
     info = MPI_Allreduce(eii, ekb, nband, MPI_DOUBLE, MPI_SUM, mo_repr_layout.comm());
 
+    delete[] eii;
+}
+
+void compute_ekb(const Parallel_Blkcyclic& matrix_layout,
+                 const Parallel_Blkcyclic& wfc_layout,
+                 const Parallel_Blkcyclic& mo_repr_layout,
+                 const ModuleBase::DdlaContext* ddla,
+                 const int nband,
+                 const int nlocal,
+                 const std::complex<double>* Htmp,
+                 const std::complex<double>* psi_k,
+                 double* ekb,
+                 std::ofstream& ofs_running,
+                 const EijOutputInfo& output_info)
+{
+    assert(wfc_layout.size() > 0 && matrix_layout.size() > 0 && mo_repr_layout.size() > 0);
+
+    std::complex<double>* tmp1 = new std::complex<double>[wfc_layout.size()];
+    ModuleBase::GlobalFunc::ZEROS(tmp1, wfc_layout.size());
+
+    std::complex<double>* mo_hamilt = new std::complex<double>[mo_repr_layout.size()];
+    ModuleBase::GlobalFunc::ZEROS(mo_hamilt, mo_repr_layout.size());
+
+    ModuleBase::ddla_linalg::gemm(ddla,
+            'N',
+            'N',
+            nlocal,
+            nband,
+            nlocal,
+            1.0,
+            Htmp,
+            matrix_layout.desc(),
+            psi_k,
+            wfc_layout.desc(),
+            0.0,
+            tmp1,
+            wfc_layout.desc());
+
+    ModuleBase::ddla_linalg::gemm(ddla,
+            'C',
+            'N',
+            nband,
+            nband,
+            nlocal,
+            1.0,
+            psi_k,
+            wfc_layout.desc(),
+            tmp1,
+            wfc_layout.desc(),
+            0.0,
+            mo_hamilt,
+            mo_repr_layout.desc());
+
+    ekb_from_eij(mo_repr_layout, nband, mo_hamilt, ekb, ofs_running, output_info);
     delete[] tmp1;
     delete[] mo_hamilt;
-    delete[] eii;
 }
 
 void compute_ekb_tensor(const Parallel_Blkcyclic& matrix_layout,
@@ -452,7 +488,7 @@ template void compute_ekb_tensor_lapack<base_device::DEVICE_CPU>(const int nband
                                                                  std::ofstream& ofs_running,
                                                                  const EijOutputInfo& output_info);
 
-#if ((defined __CUDA) /* || (defined __ROCM) */)
+#if ((defined __CUDA) || (defined __ROCM))
 template void compute_ekb_tensor_lapack<base_device::DEVICE_GPU>(const int nband,
                                                                  const int nlocal,
                                                                  const ct::Tensor& Htmp,

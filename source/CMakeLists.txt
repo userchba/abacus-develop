@@ -386,6 +386,9 @@ if(USE_CUDA)
 endif()
 
 if(USE_ROCM)
+  # hip::device carries clang-only usage requirements (-xhip, --offload-arch,
+  # --hip-link) that break the GNU host compiler. The HIP kernels are built by
+  # hip_add_library (hipcc), so host targets need only hip::host.
   list(APPEND _abacus_feature_libs hip::host hip::hipfft roc::hipblas
        roc::hipsolver)
   if(ENABLE_ROCSOLVER_K_BATCH)
@@ -415,7 +418,6 @@ foreach(
   _abacus_feature_target IN
   ITEMS nlohmann_json::nlohmann_json
         LibRI::LibRI
-        ddla::ddla
         cereal::cereal
         ddla::ddla gdla::gdla roc::rocsolver roc::rocblas
         ELPA::ELPA
@@ -719,6 +721,7 @@ if(USE_CUDA)
     source_estate/kernels/cuda/elecstate_op.cu
     source_estate/kernels/cuda/hartree_op.cu
     source_base/module_device/cuda/memory_op.cu
+    source_base/module_external/la/la_gpu_kernels.cu
     source_pw/module_pwdft/kernels/cuda/force_op.cu
     source_pw/module_pwdft/kernels/cuda/stress_op.cu
     source_cell/kernels/cuda/wf_op.cu
@@ -787,6 +790,7 @@ if(USE_ROCM)
     source_base/kernels/rocm/math_kernel_op_vec.hip.cu
     source_base/kernels/rocm/math_ylm_op.hip.cu
     source_hamilt/module_xc/kernels/rocm/xc_functional_op.hip.cu
+    source_base/module_external/la/la_gpu_kernels.hip.cu
     HIPCC_OPTIONS
     -fno-gpu-rdc
     --std=c++${CMAKE_CXX_STANDARD})
@@ -821,6 +825,24 @@ endif()
 # ==============================================================================
 # Final link closure and ordering
 # ==============================================================================
+
+# DTK (Hygon DCU) ships libhipsolver with its own exported BLAS/LAPACK symbols
+# (zdotc_, zpotrf_, ...). A HIP build of ABACUS or of LibDDLA puts it on the
+# link line, and when it precedes the selected BLAS/LAPACK in the executable's
+# DT_NEEDED list, its copies interpose on ScaLAPACK's calls: pzhegvx then
+# reports a non-positive-definite overlap. Naming the selected shared
+# ScaLAPACK/LAPACK/BLAS first makes them resolve these symbols; the ordered
+# closure below still lists them again for static archives.
+if((USE_ROCM OR (ENABLE_DDLA AND NOT USE_CUDA))
+   AND NOT
+       (MKL_FOUND
+        OR USE_KML
+        OR USE_SW
+        OR USE_DSP))
+  target_link_libraries(
+    ${ABACUS_BIN_NAME} PRIVATE ${ScaLAPACK_LIBRARIES} ${LAPACK_LIBRARIES}
+                               ${BLAS_LIBRARIES})
+endif()
 
 target_link_libraries(
   ${ABACUS_BIN_NAME}

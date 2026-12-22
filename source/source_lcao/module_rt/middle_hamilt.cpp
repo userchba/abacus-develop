@@ -4,7 +4,7 @@
 #include "source_base/global_variable.h"
 #include "source_base/module_container/ATen/kernels/blas.h"
 #include "source_base/module_device/memory_op.h" // memory operations
-#include "source_base/module_external/scalapack_connector.h"
+#include "source_base/module_external/ddla_linalg.h"
 #include "source_base/timer.h"
 
 #ifdef __CUBLASMP
@@ -20,6 +20,7 @@ namespace module_rt
 #ifdef __MPI
 
 void half_Hmatrix(const Parallel_Blkcyclic& layout,
+                  const ModuleBase::DdlaContext* ddla,
                   const int nband,
                   const int nlocal,
                   std::complex<double>* Htmp,
@@ -60,8 +61,26 @@ void half_Hmatrix(const Parallel_Blkcyclic& layout,
 
     std::complex<double> alpha = {0.5, 0.0};
     std::complex<double> beta = {0.5, 0.0};
-    ScalapackConnector::geadd('N', nlocal, nlocal, alpha, H_laststep, 1, 1, layout.desc(), beta, Htmp, 1, 1, layout.desc());
-    ScalapackConnector::geadd('N', nlocal, nlocal, alpha, S_laststep, 1, 1, layout.desc(), beta, Stmp, 1, 1, layout.desc());
+    ModuleBase::ddla_linalg::geadd(ddla,
+             'N',
+             nlocal,
+             nlocal,
+             alpha,
+             H_laststep,
+             layout.desc(),
+             beta,
+             Htmp,
+             layout.desc());
+    ModuleBase::ddla_linalg::geadd(ddla,
+             'N',
+             nlocal,
+             nlocal,
+             alpha,
+             S_laststep,
+             layout.desc(),
+             beta,
+             Stmp,
+             layout.desc());
 
     if (print_matrix)
     {
@@ -264,7 +283,7 @@ template void half_Hmatrix_tensor_lapack<base_device::DEVICE_CPU>(const int nban
                                                                   const ct::Tensor& S_laststep,
                                                                   std::ofstream& ofs_running,
                                                                   const int print_matrix);
-#if ((defined __CUDA) /* || (defined __ROCM) */)
+#if ((defined __CUDA) || (defined __ROCM))
 template void half_Hmatrix_tensor_lapack<base_device::DEVICE_GPU>(const int nband,
                                                                   const int nlocal,
                                                                   ct::Tensor& Htmp,

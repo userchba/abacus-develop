@@ -1,4 +1,5 @@
 #include "bse_util.h"
+#include "source_base/module_external/ddla_linalg.h"
 #include "source_lcao/module_lr/utils/lr_util.hpp"
 
 namespace BSE_Util
@@ -6,9 +7,7 @@ namespace BSE_Util
 #ifdef __MPI
 template <>
 container::Tensor cal_dm_trans_onebase_pblas(
-    const psi::Psi<double>& c,
-    const Parallel_Blkcyclic& pc,
-    const int& ik,
+    const ModuleBase::ddla_linalg::ResidentMatrix<double>& c_k,
     const int& naos,
     const int& imo1, // imo1 → imo2, for excitation imo1[0,nocc), imo2[nocc,nocc+nvirt)
     const int& imo2,
@@ -16,12 +15,11 @@ container::Tensor cal_dm_trans_onebase_pblas(
     const double& factor)
 {
     ModuleBase::TITLE("BSE_Util", "cal_dm_trans_onebase_pblas(double)");
-    assert(pc.comm() == pmat.para_2d().comm());
-    assert(pc.ictxt() == pmat.para_2d().ictxt());
-    assert(pmat.para_2d().size() > 0);
-    assert(pmat.para_2d().nrglb() == naos);
-    assert(pmat.para_2d().ncglb() == naos);
-    c.fix_k(ik);
+    const Parallel_Blkcyclic& matrix_dist = pmat.para_2d();
+    assert(c_k.desc()[1] == matrix_dist.ictxt());
+    assert(matrix_dist.size() > 0);
+    assert(matrix_dist.nrglb() == naos);
+    assert(matrix_dist.ncglb() == naos);
     const int one = 1;
 
     container::Tensor dm_trans(DAT::DT_DOUBLE, DEV::CpuDevice,
@@ -33,19 +31,20 @@ container::Tensor cal_dm_trans_onebase_pblas(
     int imo2_ = imo2 + 1;
     // P = |imo2><imo1| in the AO basis.
 
-    ScalapackConnector::gemm(transa, transb, naos, naos, one,
-        factor, c.get_pointer(), one, imo2_, pc.desc(),
-        c.get_pointer(), one, imo1_, pc.desc(),
-        beta, dm_trans.data<double>(), one, one, pmat.para_2d().desc());
+    ModuleBase::ddla_linalg::ResidentMatrix<double> dm_backend(c_k.context(), dm_trans.data<double>(),
+        matrix_dist.desc(), false);
+    ModuleBase::ddla_linalg::gemm(transa, transb, naos, naos, one,
+        factor, c_k, one, imo2_,
+        c_k, one, imo1_,
+        beta, dm_backend, one, one);
+    dm_backend.copy_to_host(dm_trans.data<double>());
 
     return dm_trans;
 }
 
 template <>
 container::Tensor cal_dm_trans_onebase_pblas(
-    const psi::Psi<std::complex<double>>& c,
-    const Parallel_Blkcyclic& pc,
-    const int& ik,
+    const ModuleBase::ddla_linalg::ResidentMatrix<std::complex<double>>& c_k,
     const int& naos,
     const int& imo1, // imo1 → imo2, for excitation imo1[0,nocc), imo2[nocc,nocc+nvirt)
     const int& imo2,
@@ -53,27 +52,58 @@ container::Tensor cal_dm_trans_onebase_pblas(
     const std::complex<double>& factor)
 {
     ModuleBase::TITLE("BSE_Util", "cal_dm_trans_onebase_pblas(complex)");
-    assert(pc.comm() == pmat.para_2d().comm());
-    assert(pc.ictxt() == pmat.para_2d().ictxt());
-    assert(pmat.para_2d().size() > 0);
-    assert(pmat.para_2d().nrglb() == naos);
-    assert(pmat.para_2d().ncglb() == naos);
-    c.fix_k(ik);
+    const Parallel_Blkcyclic& matrix_dist = pmat.para_2d();
+    assert(c_k.desc()[1] == matrix_dist.ictxt());
+    assert(matrix_dist.size() > 0);
+    assert(matrix_dist.nrglb() == naos);
+    assert(matrix_dist.ncglb() == naos);
     const int one = 1;
+    const int ncol = matrix_dist.ncloc();
+    const int nrow = matrix_dist.nrloc();
 
     container::Tensor dm_trans(DAT::DT_COMPLEX_DOUBLE, DEV::CpuDevice,
-        { pmat.para_2d().ncloc(), pmat.para_2d().nrloc() }); // row is "inside"(memory contiguity) for pblas
+        { ncol, nrow }); // row is "inside"(memory contiguity) for pblas
     char transa = 'N', transb = 'C';
     const std::complex<double> beta(0.0, 0.0);
     int imo1_ = imo1 + 1; // fortran index
     int imo2_ = imo2 + 1;
-    ScalapackConnector::gemm(transa, transb, naos, naos, one,
-        factor, c.get_pointer(), one, imo2_, pc.desc(),
-        c.get_pointer(), one, imo1_, pc.desc(),
-        beta, dm_trans.data<std::complex<double>>(), one, one, pmat.para_2d().desc());
+    ModuleBase::ddla_linalg::ResidentMatrix<std::complex<double>> dm_backend(c_k.context(), dm_trans.data<std::complex<double>>(),
+        matrix_dist.desc(), false);
+    ModuleBase::ddla_linalg::gemm(transa, transb, naos, naos, one,
+        factor, c_k, one, imo2_,
+        c_k, one, imo1_,
+        beta, dm_backend, one, one);
+    dm_backend.copy_to_host(dm_trans.data<std::complex<double>>());
 
     return dm_trans;
 }
+
+template <typename T>
+container::Tensor cal_dm_trans_onebase_pblas(
+    const ModuleBase::DdlaContext* ddla,
+    const psi::Psi<T>& c,
+    const Parallel_Blkcyclic& pc,
+    const int& ik,
+    const int& naos,
+    const int& imo1,
+    const int& imo2,
+    const Parallel_Orbitals& pmat,
+    const T& factor)
+{
+    assert(pc.comm() == pmat.para_2d().comm());
+    assert(pc.ictxt() == pmat.para_2d().ictxt());
+    c.fix_k(ik);
+    // One upload of the coefficients serves both columns of the product.
+    const ModuleBase::ddla_linalg::ResidentMatrix<T> c_k(ddla, c.get_pointer(), pc.desc());
+    return cal_dm_trans_onebase_pblas(c_k, naos, imo1, imo2, pmat, factor);
+}
+
+template container::Tensor cal_dm_trans_onebase_pblas(const ModuleBase::DdlaContext*, const psi::Psi<double>&,
+    const Parallel_Blkcyclic&, const int&, const int&, const int&, const int&, const Parallel_Orbitals&,
+    const double&);
+template container::Tensor cal_dm_trans_onebase_pblas(const ModuleBase::DdlaContext*,
+    const psi::Psi<std::complex<double>>&, const Parallel_Blkcyclic&, const int&, const int&, const int&,
+    const int&, const Parallel_Orbitals&, const std::complex<double>&);
 #endif
 
 template <>

@@ -47,6 +47,12 @@ bool probe_gpu_availability();
 bool gpu_support_compiled();
 
 /**
+ * @brief The GPU that the calling process currently uses (cudaGetDevice / hipGetDevice)
+ * @return Device ID, or -1 in a build without GPU support or when it cannot be queried
+ */
+int get_current_device_id();
+
+/**
  * @brief Get the device flag object
  * for source_io PARAM.inp.device
  */

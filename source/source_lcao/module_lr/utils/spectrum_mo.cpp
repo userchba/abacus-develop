@@ -25,7 +25,7 @@ namespace
 {
 template <typename T, typename BuildVelocity>
 std::vector<std::complex<double>> project_velocity_mo(const Parallel_Orbitals& pmat,
-    const Parallel_Blkcyclic& pc, const K_Vectors& kv, const psi::Psi<T>& psi_ks,
+    const Parallel_Blkcyclic& pc, const ModuleBase::DdlaContext* ddla, const K_Vectors& kv, const psi::Psi<T>& psi_ks,
     const int nk, const int nspin_tmp, const int nbasis, const std::vector<int>& nocc,
     const std::vector<int>& nvirt, const BuildVelocity& build_velocity)
 {
@@ -66,11 +66,12 @@ std::vector<std::complex<double>> project_velocity_mo(const Parallel_Orbitals& p
         build_velocity(id, vk);
         std::vector<std::complex<double>> v_mo(nks * pmo.size(), 0.0);
 #ifdef __MPI
-        LR::ao_to_mo_pblas(vk, pmat.para_2d(), c_psi_ks, pc, nbasis,
+        LR::ao_to_mo_pblas(ddla, vk, pmat.para_2d(), c_psi_ks, pc, nbasis,
                         nocc[0], nvirt[0], pmo, v_mo.data(),
                         false, // add_on
                         LR_Util::MO_TYPE::ALL, unit_factor);
 #else
+        (void)ddla;
         LR::ao_to_mo_blas(vk, c_psi_ks,
                         nocc[0], nvirt[0], v_mo.data(),
                         false , //add_on
@@ -108,6 +109,7 @@ std::vector<std::complex<double>> cal_velocity_mo(const UnitCell& ucell,
                                                 const TwoCenterBundle& two_center_bundle,
                                                 const Parallel_Orbitals& pmat,/*nbasis×nbasis*/
                                                 const Parallel_Blkcyclic& pc,/*nbasis×nbands*/
+                                                const ModuleBase::DdlaContext* ddla,/*null: ScaLAPACK*/
                                                 const K_Vectors& kv,
                                                 const psi::Psi<T>& psi_ks,
                                                 const int nk,
@@ -146,7 +148,7 @@ std::vector<std::complex<double>> cal_velocity_mo(const UnitCell& ucell,
                               kv.kvec_d[ik], pmat.para_2d().nrloc(), 1);
         }
     };
-    auto velocity = project_velocity_mo(pmat, pc, kv, psi_ks, nk, nspin_tmp, nbasis, nocc, nvirt, build_velocity);
+    auto velocity = project_velocity_mo(pmat, pc, ddla, kv, psi_ks, nk, nspin_tmp, nbasis, nocc, nvirt, build_velocity);
     ModuleBase::timer::end("LR_Util", "cal_velocity_mo");
     return velocity;
 }
@@ -154,7 +156,7 @@ std::vector<std::complex<double>> cal_velocity_mo(const UnitCell& ucell,
 template <typename T>
 std::vector<std::complex<double>> cal_commutator_velocity_mo(
     const UnitCell& ucell, const Grid_Driver& gd, const LCAO_Orbitals& orb,
-    const Parallel_Orbitals& pmat, const Parallel_Blkcyclic& pc, const K_Vectors& kv,
+    const Parallel_Orbitals& pmat, const Parallel_Blkcyclic& pc, const ModuleBase::DdlaContext* ddla, const K_Vectors& kv,
     const psi::Psi<T>& psi_ks, const int nk, const int nspin,
     const std::vector<int>& nocc, const std::vector<int>& nvirt, const bool cal_force,
     const hamilt::HContainer<double>& sr,
@@ -198,7 +200,7 @@ std::vector<std::complex<double>> cal_commutator_velocity_mo(
         }
         velocity_ao[direction].clear();
     };
-    auto velocity = project_velocity_mo(pmat, pc, kv, psi_ks, nk, nspin, nbasis, nocc, nvirt, build_velocity);
+    auto velocity = project_velocity_mo(pmat, pc, ddla, kv, psi_ks, nk, nspin, nbasis, nocc, nvirt, build_velocity);
     ModuleBase::timer::end("LR_Util", "cal_commutator_velocity_mo");
     return velocity;
 }
@@ -224,14 +226,14 @@ void read_velocity_matrix_R(hamilt::HContainer<double>& matrix, const std::strin
 
 template std::vector<std::complex<double>> cal_commutator_velocity_mo(
     const UnitCell&, const Grid_Driver&, const LCAO_Orbitals&, const Parallel_Orbitals&,
-    const Parallel_Blkcyclic&, const K_Vectors&, const psi::Psi<double>&, const int, const int,
+    const Parallel_Blkcyclic&, const ModuleBase::DdlaContext*, const K_Vectors&, const psi::Psi<double>&, const int, const int,
     const std::vector<int>&, const std::vector<int>&, const bool, const hamilt::HContainer<double>&,
     const std::vector<const hamilt::HContainer<double>*>&);
 template std::vector<std::complex<double>> cal_commutator_velocity_mo(
     const UnitCell&, const Grid_Driver&, const LCAO_Orbitals&, const Parallel_Orbitals&,
-    const Parallel_Blkcyclic&, const K_Vectors&, const psi::Psi<std::complex<double>>&, const int, const int,
+    const Parallel_Blkcyclic&, const ModuleBase::DdlaContext*, const K_Vectors&, const psi::Psi<std::complex<double>>&, const int, const int,
     const std::vector<int>&, const std::vector<int>&, const bool, const hamilt::HContainer<double>&,
     const std::vector<const hamilt::HContainer<double>*>&);
-template std::vector<std::complex<double>> cal_velocity_mo<double>(const UnitCell&, const Grid_Driver&, const TwoCenterBundle&, const Parallel_Orbitals&, const Parallel_Blkcyclic&, const K_Vectors&, const psi::Psi<double>&, const int, const int, const int, const std::vector<int>, const std::vector<int>);
-template std::vector<std::complex<double>> cal_velocity_mo<std::complex<double>>(const UnitCell&, const Grid_Driver&, const TwoCenterBundle&, const Parallel_Orbitals&, const Parallel_Blkcyclic&, const K_Vectors&, const psi::Psi<std::complex<double>>&, const int, const int, const int, const std::vector<int>, const std::vector<int>);
+template std::vector<std::complex<double>> cal_velocity_mo<double>(const UnitCell&, const Grid_Driver&, const TwoCenterBundle&, const Parallel_Orbitals&, const Parallel_Blkcyclic&, const ModuleBase::DdlaContext*, const K_Vectors&, const psi::Psi<double>&, const int, const int, const int, const std::vector<int>, const std::vector<int>);
+template std::vector<std::complex<double>> cal_velocity_mo<std::complex<double>>(const UnitCell&, const Grid_Driver&, const TwoCenterBundle&, const Parallel_Orbitals&, const Parallel_Blkcyclic&, const ModuleBase::DdlaContext*, const K_Vectors&, const psi::Psi<std::complex<double>>&, const int, const int, const int, const std::vector<int>, const std::vector<int>);
 }

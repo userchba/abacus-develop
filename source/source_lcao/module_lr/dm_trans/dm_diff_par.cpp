@@ -1,13 +1,15 @@
 #ifdef __MPI
 // #include <ATen/core/tensor_types.h>
 #include "source_base/module_container/ATen/core/tensor_types.h"
-#include "source_base/module_external/scalapack_connector.h"
+#include "source_base/module_external/ddla_linalg.h"
 #include "source_base/tool_title.h"
 #include "source_lcao/module_lr/utils/lr_util.h"
 #include "dm_diff.h"
+#include <type_traits>
 namespace LR
 {
     void CvX(
+        const ModuleBase::DdlaContext* ddla,
         const double* C,
         const Parallel_Blkcyclic& pc,
         const double* X,
@@ -24,7 +26,7 @@ namespace LR
         char transb = 'N';
         const double alpha = 1.0;
         const double beta = 0;
-        ScalapackConnector::gemm(transa,
+        ModuleBase::ddla_linalg::gemm(ddla, transa,
             transb,
             naos,
             nocc,
@@ -45,6 +47,7 @@ namespace LR
             pcx.desc());
     }
     void CvX(
+        const ModuleBase::DdlaContext* ddla,
         const std::complex<double>* C,
         const Parallel_Blkcyclic& pc,
         const std::complex<double>* X,
@@ -61,7 +64,7 @@ namespace LR
         char transb = 'N';
         const std::complex<double> alpha(1.0, 0.0);
         const std::complex<double> beta(0.0, 0.0);
-        ScalapackConnector::gemm(transa,
+        ModuleBase::ddla_linalg::gemm(ddla, transa,
             transb,
             naos,
             nocc,
@@ -83,6 +86,7 @@ namespace LR
     }
 
     void CoXT(
+        const ModuleBase::DdlaContext* ddla,
         const double* C,
         const Parallel_Blkcyclic& pc,
         const double* X,
@@ -98,7 +102,7 @@ namespace LR
         char transb = 'T';
         const double alpha = 1.0;
         const double beta = 0;
-        ScalapackConnector::gemm(transa,
+        ModuleBase::ddla_linalg::gemm(ddla, transa,
             transb,
             naos,
             nvirt,
@@ -119,6 +123,7 @@ namespace LR
             pcxt.desc());
     }
     void CoXT(
+        const ModuleBase::DdlaContext* ddla,
         const std::complex<double>* C,
         const Parallel_Blkcyclic& pc,
         const std::complex<double>* X,
@@ -134,7 +139,7 @@ namespace LR
         char transb = 'C';
         const std::complex<double> alpha(1.0, 0.0);
         const std::complex<double> beta(0.0, 0.0);
-        ScalapackConnector::gemm(transa,
+        ModuleBase::ddla_linalg::gemm(ddla, transa,
             transb,
             naos,
             nvirt,
@@ -156,6 +161,7 @@ namespace LR
     }
 
     void AAT(
+        const ModuleBase::DdlaContext* ddla,
         const double* A,
         const Parallel_Blkcyclic& pa,
         const int& nrow,
@@ -169,7 +175,7 @@ namespace LR
         char transa = 'N';
         char transb = 'T';
         const double beta = add ? 1.0 : 0.0;
-        ScalapackConnector::gemm(transa,
+        ModuleBase::ddla_linalg::gemm(ddla, transa,
             transb,
             nrow,
             nrow,
@@ -190,6 +196,7 @@ namespace LR
             pc.desc());
     }
     void AAT(
+        const ModuleBase::DdlaContext* ddla,
         const std::complex<double>* A,
         const Parallel_Blkcyclic& pa,
         const int& nrow,
@@ -203,7 +210,7 @@ namespace LR
         char transa = 'N';
         char transb = 'C';
         const std::complex<double> beta(add ? 1.0 : 0.0, 0.0);
-        ScalapackConnector::gemm(transa,
+        ModuleBase::ddla_linalg::gemm(ddla, transa,
             transb,
             nrow,
             nrow,
@@ -229,6 +236,7 @@ namespace LR
     // X: nvirt*nocc in para2d, nocc*nvirt in psi (row-para and constructed: nvirt)
     template<typename T>
     std::vector<ct::Tensor> cal_dm_diff_pblas(
+        const ModuleBase::DdlaContext* ddla,
         const T* const X_istate,
         const Parallel_Blkcyclic& px,
         const psi::Psi<T, base_device::DEVICE_CPU>& c,
@@ -259,24 +267,56 @@ namespace LR
         {
             c.fix_k(iks);
             const int start = iks * px.size();
+            if (ddla != nullptr)
+            {
+                using ModuleBase::ddla_linalg::ResidentMatrix;
+                Parallel_Blkcyclic cvx_transposed;
+                Parallel_Blkcyclic coxt_transposed;
+                LR_Util::setup_2d_division(cvx_transposed, px.nb(), nocc, naos, px.ictxt());
+                LR_Util::setup_2d_division(coxt_transposed, px.nb(), nvirt, naos, px.ictxt());
+                const int virtual_start = nocc + 1;
+                const T one(1.0);
+                const T zero(0.0);
+                const double weight = renorm_k ? 1.0 / static_cast<double>(nk) : 1.0;
+                const T positive(weight);
+                const T negative(-weight);
+                const char adjoint = std::is_same<T, std::complex<double>>::value ? 'C' : 'T';
+                const T* const input = x_data + start;
+                T* const output = dm_diff[iks].data<T>();
+                const ResidentMatrix<T> coefficients(ddla, c.get_pointer(), pc.desc());
+                const ResidentMatrix<T> x(ddla, input, px.desc());
+                ResidentMatrix<T> cvx_t(ddla, cvx_transposed.desc());
+                ResidentMatrix<T> coxt_t(ddla, coxt_transposed.desc());
+                ResidentMatrix<T> result(ddla, output, pmat.desc(), false);
+                // Store the adjoints A^H of A = C_virt X and A = C_occ X^H, so that
+                // A A^H = (A^H)^H A^H needs no intermediate readback.
+                ModuleBase::ddla_linalg::gemm(adjoint, adjoint, nocc, naos, nvirt, one,
+                    x, 1, 1, coefficients, 1, virtual_start, zero, cvx_t, 1, 1);
+                ModuleBase::ddla_linalg::gemm('N', adjoint, nvirt, naos, nocc, one,
+                    x, 1, 1, coefficients, 1, 1, zero, coxt_t, 1, 1);
+                ModuleBase::ddla_linalg::gemm(adjoint, 'N', naos, naos, nocc, positive, cvx_t, cvx_t, zero, result);
+                ModuleBase::ddla_linalg::gemm(adjoint, 'N', naos, naos, nvirt, negative, coxt_t, coxt_t, one, result);
+                result.copy_to_host(output);
+                continue;
+            }
             // 1. C_virt * X
-            CvX(c.get_pointer(), pc, x_data + start, px, naos, nocc, nvirt, cvx.data<T>(), pcx);
+            CvX(ddla, c.get_pointer(), pc, x_data + start, px, naos, nocc, nvirt, cvx.data<T>(), pcx);
             // 2. C_occ * X^H
-            CoXT(c.get_pointer(), pc, x_data + start, px, naos, nocc, nvirt, coxt.data<T>(), pcxt);
+            CoXT(ddla, c.get_pointer(), pc, x_data + start, px, naos, nocc, nvirt, coxt.data<T>(), pcxt);
             // print_colfirst(c.get_pointer(), "c_pblas", naos, nocc + nvirt);
             // print_colfirst(X_istate.get_pointer(), "X_pblas", nvirt, nocc);
             // print_colfirst(cvx.data<T>(), "cvx_pblas", naos, nocc);
             // print_colfirst(coxt.data<T>(), "coxt_pblas", naos, nvirt);
             // 3. cvx*cvx^H - coxt*coxt^H
-            AAT(cvx.data<T>(), pcx, naos, nocc, dm_diff[iks].data<T>(), pmat, false, renorm_k ? (T)(1.0 / (double)nk) : (T)1.0);
+            AAT(ddla, cvx.data<T>(), pcx, naos, nocc, dm_diff[iks].data<T>(), pmat, false, renorm_k ? (T)(1.0 / (double)nk) : (T)1.0);
             // print_colfirst(dm_diff[iks].data<T>(), "dm_diff_1_pblas", naos, naos);
-            AAT(coxt.data<T>(), pcxt, naos, nvirt, dm_diff[iks].data<T>(), pmat, true, renorm_k ? (T)(-1.0 / (double)nk) : (T)(-1.0));
+            AAT(ddla, coxt.data<T>(), pcxt, naos, nvirt, dm_diff[iks].data<T>(), pmat, true, renorm_k ? (T)(-1.0 / (double)nk) : (T)(-1.0));
             // print_colfirst(dm_diff[iks].data<T>(), "dm_diff_2_pblas", naos, naos);
         }
         return dm_diff;
     }
-template std::vector<container::Tensor> cal_dm_diff_pblas<double>(const double* const, const Parallel_Blkcyclic&, const psi::Psi<double, base_device::DEVICE_CPU>&, const Parallel_Blkcyclic&, const int&, const int&, const int&, const Parallel_Blkcyclic&, const bool, const int);
-template std::vector<container::Tensor> cal_dm_diff_pblas<std::complex<double>>(const std::complex<double>* const, const Parallel_Blkcyclic&, const psi::Psi<std::complex<double>, base_device::DEVICE_CPU>&, const Parallel_Blkcyclic&, const int&, const int&, const int&, const Parallel_Blkcyclic&, const bool, const int);
+template std::vector<container::Tensor> cal_dm_diff_pblas<double>(const ModuleBase::DdlaContext*, const double* const, const Parallel_Blkcyclic&, const psi::Psi<double, base_device::DEVICE_CPU>&, const Parallel_Blkcyclic&, const int&, const int&, const int&, const Parallel_Blkcyclic&, const bool, const int);
+template std::vector<container::Tensor> cal_dm_diff_pblas<std::complex<double>>(const ModuleBase::DdlaContext*, const std::complex<double>* const, const Parallel_Blkcyclic&, const psi::Psi<std::complex<double>, base_device::DEVICE_CPU>&, const Parallel_Blkcyclic&, const int&, const int&, const int&, const Parallel_Blkcyclic&, const bool, const int);
 
 }
 #endif

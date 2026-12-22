@@ -2,6 +2,7 @@
 #include "source_base/parallel_reduce.h"
 
 #include <base/macros/macros.h>
+#include "source_base/parallel_reduce.h"
 #include <thrust/complex.h>
 template <>
 struct GetTypeReal<thrust::complex<float>> {

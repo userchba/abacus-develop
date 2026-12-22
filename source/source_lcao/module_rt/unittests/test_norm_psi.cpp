@@ -2,7 +2,7 @@
 
 #include "source_base/global_variable.h" // GlobalV::ofs_running
 #include "source_basis/module_ao/parallel_orbitals.h"
-#include "tddft_test.h"
+#include "../test/tddft_test.h"
 
 #include <gtest/gtest.h>
 #include <source_base/module_external/scalapack_connector.h>
@@ -68,6 +68,7 @@ TEST(NormPsiTest, testNormPsi)
     module_rt::norm_psi(pv->para_2d(),
                         pv->wfc_layout(),
                         pv->mo_repr_layout(),
+                        nullptr,
                         nband,
                         nlocal,
                         Stmp,
@@ -128,6 +129,7 @@ TEST(NormPsiTest, EndpointMetricDiffersFromPropagationMetric)
     module_rt::norm_psi(pv.para_2d(),
                         pv.wfc_layout(),
                         pv.mo_repr_layout(),
+                        nullptr,
                         nband,
                         nlocal,
                         endpoint,
@@ -137,6 +139,7 @@ TEST(NormPsiTest, EndpointMetricDiffersFromPropagationMetric)
     module_rt::norm_psi(pv.para_2d(),
                         pv.wfc_layout(),
                         pv.mo_repr_layout(),
+                        nullptr,
                         nband,
                         nlocal,
                         midpoint,

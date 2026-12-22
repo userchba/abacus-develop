@@ -1,6 +1,7 @@
 #include "evolve_psi.h"
 
 #include "band_energy.h"
+#include "evolve_psi_ddla.h"
 #include "gather_mat.h"
 #include "middle_hamilt.h"
 #include "norm_psi.h"
@@ -35,9 +36,12 @@ void evolve_psi(const int nband,
                 const bool use_td_moving_gauge,
                 double* ekb,
                 int propagator,
+                const ModuleBase::DdlaContext* ddla,
                 std::ofstream& ofs_running,
                 const int print_matrix,
-                const EijOutputInfo& output_info)
+                const EijOutputInfo& output_info,
+                ResidentPropagation* resident,
+                const int ik)
 {
     ModuleBase::TITLE("module_rt", "evolve_psi");
     time_t time_start = time(nullptr);
@@ -47,6 +51,39 @@ void evolve_psi(const int nband,
     hamilt::MatrixBlock<std::complex<double>> h_mat;
     hamilt::MatrixBlock<std::complex<double>> s_mat;
     p_hamilt->matrix(h_mat, s_mat);
+    const double td_dt = PARAM.inp.td_dt;
+
+    // With a LibDDLA handle, every propagator runs one step in the handle's
+    // memory; the host path below remains for diagnostic matrix printing.
+    if (ddla != nullptr && print_matrix == 0)
+    {
+        const std::complex<double>* gauge = use_td_moving_gauge ? P_k : nullptr;
+        ResidentPropagation step_only;
+        ResidentPropagation* state = resident != nullptr ? resident : &step_only;
+        const int state_ik = resident != nullptr ? ik : 0;
+        state->evolve(state_ik,
+                      propagator,
+                      nband,
+                               nlocal,
+                               matrix_layout,
+                               wfc_layout,
+                               mo_repr_layout,
+                               *ddla,
+                               td_dt,
+                               h_mat.p,
+                               s_mat.p,
+                               psi_k_laststep,
+                               H_laststep,
+                               S_laststep,
+                      gauge,
+                               psi_k,
+                               ekb,
+                               ofs_running,
+                               output_info);
+        time_t time_end_resident = time(nullptr);
+        ModuleBase::GlobalFunc::OUT_TIME("evolve_psi", time_start, time_end_resident);
+        return;
+    }
 
     std::complex<double>* Stmp = new std::complex<double>[matrix_layout.size()];
     ModuleBase::GlobalFunc::ZEROS(Stmp, matrix_layout.size());
@@ -70,7 +107,7 @@ void evolve_psi(const int nband,
     /// @output Htmp
     if (propagator != 2)
     {
-        half_Hmatrix(matrix_layout, nband, nlocal, Htmp, Stmp, H_laststep, S_laststep, ofs_running, print_matrix);
+        half_Hmatrix(matrix_layout, ddla, nband, nlocal, Htmp, Stmp, H_laststep, S_laststep, ofs_running, print_matrix);
     }
 
     // (2)->>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
@@ -79,8 +116,15 @@ void evolve_psi(const int nband,
         /// @brief compute U_operator
         /// @input Stmp, Htmp, print_matrix
         /// @output U_operator
-        Propagator prop(propagator, matrix_layout, PARAM.inp.td_dt);
+        Propagator prop(propagator, matrix_layout, td_dt);
+        if (ddla != nullptr)
+        {
+            prop.compute_propagator_ddla(nlocal, Stmp, Htmp, H_laststep, U_operator, *ddla, ofs_running, print_matrix);
+        }
+        else
+        {
         prop.compute_propagator(nlocal, Stmp, Htmp, H_laststep, U_operator, ofs_running, print_matrix);
+    }
     }
 
     // (3)->>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
@@ -91,6 +135,7 @@ void evolve_psi(const int nband,
         /// @output psi_k
         upsi(matrix_layout,
              wfc_layout,
+             ddla,
              nband,
              nlocal,
              U_operator,
@@ -108,9 +153,10 @@ void evolve_psi(const int nband,
         {
             solve_propagation(matrix_layout,
                               wfc_layout,
+                              ddla,
                               nband,
                               nlocal,
-                              PARAM.inp.td_dt,
+                              td_dt,
                               Stmp,
                               Htmp,
                               P_k,
@@ -121,9 +167,10 @@ void evolve_psi(const int nband,
         {
             solve_propagation(matrix_layout,
                               wfc_layout,
+                              ddla,
                               nband,
                               nlocal,
-                              PARAM.inp.td_dt,
+                              td_dt,
                               Stmp,
                               Htmp,
                               psi_k_laststep,
@@ -139,6 +186,7 @@ void evolve_psi(const int nband,
     norm_psi(matrix_layout,
              wfc_layout,
              mo_repr_layout,
+             ddla,
              nband,
              nlocal,
              s_mat.p,
@@ -154,6 +202,7 @@ void evolve_psi(const int nband,
     compute_ekb(matrix_layout,
                 wfc_layout,
                 mo_repr_layout,
+                ddla,
                 nband,
                 nlocal,
                 Hold,
@@ -204,7 +253,7 @@ void evolve_psi_tensor(const int nband,
     // Memory operations
     using syncmem_complex_h2d_op = base_device::memory::synchronize_memory_op<std::complex<double>, Device, base_device::DEVICE_CPU>;
 
-#if ((defined __CUDA) /* || (defined __ROCM) */)
+#if ((defined __CUDA) || (defined __ROCM))
     if (ct_device_type == ct::DeviceType::GpuDevice)
     {
         // Initialize cuBLAS & cuSOLVER handle
@@ -373,7 +422,7 @@ void evolve_psi_tensor(const int nband,
     }
 #endif // __MPI
 
-#if ((defined __CUDA) /* || (defined __ROCM) */)
+#if ((defined __CUDA) || (defined __ROCM))
     if (ct_device_type == ct::DeviceType::GpuDevice)
     {
         // Destroy cuBLAS & cuSOLVER handle
@@ -407,7 +456,7 @@ template void evolve_psi_tensor<base_device::DEVICE_CPU>(const int nband,
                                                          CublasMpResources& cublas_res,
                                                          const EijOutputInfo& output_info);
 
-#if ((defined __CUDA) /* || (defined __ROCM) */)
+#if ((defined __CUDA) || (defined __ROCM))
 template void evolve_psi_tensor<base_device::DEVICE_GPU>(const int nband,
                                                          const int nlocal,
                                                          const Parallel_Blkcyclic& matrix_layout,

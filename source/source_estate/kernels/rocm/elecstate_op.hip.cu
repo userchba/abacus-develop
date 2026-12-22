@@ -1,7 +1,7 @@
 #include "source_estate/kernels/elecstate_op.h"
-#include <thrust/complex.h>
 
 #include <hip/hip_runtime.h>
+#include <thrust/complex.h>
 #include <base/macros/macros.h>
 
 #define THREADS_PER_BLOCK 256
@@ -69,12 +69,12 @@ void elecstate_pw_op<FPTYPE, base_device::DEVICE_GPU>::operator()(const base_dev
                                                                   const std::complex<FPTYPE>* wfcr)
 {
   const int block = (nrxx + THREADS_PER_BLOCK - 1) / THREADS_PER_BLOCK;
-  hipLaunchKernelGGL(HIP_KERNEL_NAME(elecstate_pw<FPTYPE>), dim3(block), dim3(THREADS_PER_BLOCK), 0, 0,
+  elecstate_pw<FPTYPE><<<block, THREADS_PER_BLOCK>>>(
     spin, nrxx, w1, rho[0],
     reinterpret_cast<const thrust::complex<FPTYPE>*>(wfcr), nrxx_dense
   );
 
-   hipCheckOnDebug();
+  hipCheckOnDebug();
 }
 
 template <typename FPTYPE>
@@ -89,15 +89,16 @@ void elecstate_pw_op<FPTYPE, base_device::DEVICE_GPU>::operator()(const base_dev
                                                                   const std::complex<FPTYPE>* wfcr_another_spin)
 {
   const int block = (nrxx + THREADS_PER_BLOCK - 1) / THREADS_PER_BLOCK;
-  hipLaunchKernelGGL(HIP_KERNEL_NAME(elecstate_pw<FPTYPE>), dim3(block), dim3(THREADS_PER_BLOCK), 0, 0,
+  elecstate_pw<FPTYPE><<<block, THREADS_PER_BLOCK>>>(
     DOMAG, DOMAG_Z, nrxx, w1, rho[0],
     reinterpret_cast<const thrust::complex<FPTYPE>*>(wfcr),
     reinterpret_cast<const thrust::complex<FPTYPE>*>(wfcr_another_spin), nrxx_dense
   );
 
-   hipCheckOnDebug();
+  hipCheckOnDebug();
 }
 
 template struct elecstate_pw_op<float, base_device::DEVICE_GPU>;
 template struct elecstate_pw_op<double, base_device::DEVICE_GPU>;
-}
+
+}  // namespace elecstate

@@ -1,6 +1,6 @@
 #ifdef __MPI
 #include "dm_trans.h"
-#include "source_base/module_external/scalapack_connector.h"
+#include "source_base/module_external/ddla_linalg.h"
 #include "source_base/tool_title.h"
 #include "source_lcao/module_lr/utils/lr_util.h"
 #if defined(__DDLA) && defined(__ROCM)
@@ -13,7 +13,8 @@ namespace LR
     // c: nao*nbands in para2d, nbands*nao in psi  (row-para and constructed: nao)
     // X: nvirt*nocc in para2d, nocc*nvirt in psi (row-para and constructed: nvirt)
 template <>
-std::vector<container::Tensor> cal_dm_trans_pblas(const double* const X_istate,
+std::vector<container::Tensor> cal_dm_trans_pblas(const ModuleBase::DdlaContext* ddla,
+    const double* const X_istate,
     const Parallel_Blkcyclic& px,
     const psi::Psi<double>& c,
     const Parallel_Blkcyclic& pc,
@@ -64,25 +65,23 @@ std::vector<container::Tensor> cal_dm_trans_pblas(const double* const X_istate,
         // 1. [X*C_occ^T]^T=C_occ*X^T
         Parallel_Blkcyclic pXc; // nvirt*naos
         LR_Util::setup_2d_division(pXc, px.nb(), naos, nmo2, px.ictxt());
-        container::Tensor Xc(DAT::DT_DOUBLE,
-                             DEV::CpuDevice,
-                             {pXc.ncloc(), pXc.nrloc()}); // row is "inside"(memory contiguity) for pblas
-        Xc.zero();
-        ScalapackConnector::gemm(transa, transb, naos, nmo2, nmo1,
-            alpha, c.get_pointer(), 1, imo1, pc.desc(),
-            X_istate_data + x_start, 1, 1, px.desc(),
-            beta, Xc.data<double>(), 1, 1, pXc.desc());
+        const ModuleBase::ddla_linalg::ResidentMatrix<double> coefficients(ddla, c.get_pointer(), pc.desc());
+        const double* const x_input = X_istate_data + x_start;
+        const ModuleBase::ddla_linalg::ResidentMatrix<double> x(ddla, x_input, px.desc());
+        ModuleBase::ddla_linalg::ResidentMatrix<double> xc(ddla, pXc.desc());
+        double* const output = dm_trans[isk].data<double>();
+        ModuleBase::ddla_linalg::ResidentMatrix<double> dm(ddla, output, pmat.desc(), false);
+        ModuleBase::ddla_linalg::gemm(transa, transb, naos, nmo2, nmo1, alpha, coefficients, 1, imo1, x, 1, 1, beta, xc, 1, 1);
 
         // 2. C_virt*[X*C_occ^T]
-        ScalapackConnector::gemm(transa, transb, naos, naos, nmo2,
-            factor, c.get_pointer(), 1, imo2, pc.desc(),
-            Xc.data<double>(), 1, 1, pXc.desc(),
-            beta, dm_trans[isk].data<double>(), 1, 1, pmat.desc());
+        ModuleBase::ddla_linalg::gemm(transa, transb, naos, naos, nmo2, factor, coefficients, 1, imo2, xc, 1, 1, beta, dm, 1, 1);
+        dm.copy_to_host(output);
     }
     return dm_trans;
 }
 template <>
-std::vector<container::Tensor> cal_dm_trans_pblas(const std::complex<double>* const X_istate,
+std::vector<container::Tensor> cal_dm_trans_pblas(const ModuleBase::DdlaContext* ddla,
+    const std::complex<double>* const X_istate,
     const Parallel_Blkcyclic& px,
     const psi::Psi<std::complex<double>>& c,
     const Parallel_Blkcyclic& pc,
@@ -121,22 +120,19 @@ std::vector<container::Tensor> cal_dm_trans_pblas(const std::complex<double>* co
         char transb = 'C';
         Parallel_Blkcyclic pXc;
         LR_Util::setup_2d_division(pXc, px.nb(), nmo2, naos, px.ictxt());
-        container::Tensor Xc(DAT::DT_COMPLEX_DOUBLE,
-                             DEV::CpuDevice,
-                             {pXc.ncloc(), pXc.nrloc()}); // row is "inside"(memory contiguity) for pblas
-        Xc.zero();
+        const ModuleBase::ddla_linalg::ResidentMatrix<std::complex<double>> coefficients(ddla, c.get_pointer(), pc.desc());
+        const std::complex<double>* const x_input = X_istate_data + x_start;
+        const ModuleBase::ddla_linalg::ResidentMatrix<std::complex<double>> x(ddla, x_input, px.desc());
+        ModuleBase::ddla_linalg::ResidentMatrix<std::complex<double>> xc(ddla, pXc.desc());
+        std::complex<double>* const output = dm_trans[isk].data<std::complex<double>>();
+        ModuleBase::ddla_linalg::ResidentMatrix<std::complex<double>> dm(ddla, output, pmat.desc(), false);
         const std::complex<double> alpha(1.0, 0.0);
         const std::complex<double> beta(0.0, 0.0);
-        ScalapackConnector::gemm(transa, transb, nmo2, naos, nmo1, alpha,
-            X_istate_data + x_start, i1, i1, px.desc(),
-            c.get_pointer(), i1, imo1, pc.desc(),
-            beta, Xc.data<std::complex<double>>(), i1, i1, pXc.desc());
+        ModuleBase::ddla_linalg::gemm(transa, transb, nmo2, naos, nmo1, alpha, x, i1, i1, coefficients, i1, imo1, beta, xc, i1, i1);
 
         // P = C_virt (X C_occ^H) in column-major AO blocks.
-        ScalapackConnector::gemm(transa, transa, naos, naos, nmo2,
-            factor, c.get_pointer(), i1, imo2, pc.desc(),
-            Xc.data<std::complex<double>>(), i1, i1, pXc.desc(),
-            beta, dm_trans[isk].data<std::complex<double>>(), i1, i1, pmat.desc());
+        ModuleBase::ddla_linalg::gemm(transa, transa, naos, naos, nmo2, factor, coefficients, i1, imo2, xc, i1, i1, beta, dm, i1, i1);
+        dm.copy_to_host(output);
     }
     return dm_trans;
 }

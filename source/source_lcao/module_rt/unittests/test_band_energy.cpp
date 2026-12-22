@@ -1,6 +1,6 @@
 #include "source_lcao/module_rt/band_energy.h"
 
-#include "tddft_test.h"
+#include "../test/tddft_test.h"
 
 #include <cstdio>
 #include <fstream>
@@ -89,6 +89,7 @@ TEST_F(BandEnergyTest, ComplexEijScalapack)
     module_rt::compute_ekb(pv.para_2d(),
                            pv.wfc_layout(),
                            pv.mo_repr_layout(),
+                           nullptr,
                            nband,
                            nlocal,
                            h.data<Complex>(),

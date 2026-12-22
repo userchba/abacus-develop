@@ -505,6 +505,32 @@ Only effective for `lin_solver=gmres`; ignored otherwise.)";
         this->add_item(item);
     }
     {
+        Input_Item item("td_la_backend");
+        item.domain.set_choices({"default", "ddla"});
+        item.annotation = "distributed linear algebra backend of LCAO RT-TDDFT";
+        item.category = "Real-Time TDDFT (LCAO)";
+        item.type = "String";
+        item.description = R"(Library used for the distributed matrix operations of LCAO RT-TDDFT propagation.
+* `default`: ScaLAPACK with `device=cpu`. With `device=gpu`, gathered single-device LAPACK, or cuBLASMp/cuSOLVERMp when `ks_solver` is `cusolvermp`.
+* `ddla`: LibDDLA on the same block-cyclic process grid. Requires ABACUS built with `-DENABLE_DDLA=ON`. With `device=gpu`, LibDDLA must be built with GPU support; each rank's local blocks are copied to its GPU for every operation. Any `kpar` works: it only splits the diagonalization into k-point pools, while the propagation runs on all processes.)";
+        item.default_value = "default";
+        item.unit = "";
+        item.set_availability("basis_type==lcao and esolver_type==tddft");
+        item.check_value = [](const Input_Item& item, const Parameter& para) {
+            if (para.input.td_la_backend != "ddla")
+            {
+                return;
+            }
+#ifndef __DDLA
+            ModuleBase::WARNING_QUIT("ReadInput",
+                                     "td_la_backend is set to ddla, but ABACUS is not built with LibDDLA support.\n"
+                                     " Please rebuild ABACUS with -DENABLE_DDLA=ON or set td_la_backend to default.");
+#endif
+        };
+        read_sync_string(input.td_la_backend);
+        this->add_item(item);
+    }
+    {
         Input_Item item("td_print_eij");
         item.annotation = "print eij or not";
         item.category = "Real-Time TDDFT (Common)";
@@ -1327,6 +1353,33 @@ The threshold proposes candidates; it cannot tell a true degeneracy from an acci
 
         };
         read_sync_string(input.lr_grad_solver);
+        this->add_item(item);
+    }
+    {
+        Input_Item item("lr_la_backend");
+        item.domain.set_choices({"default", "ddla"});
+        item.annotation = "distributed linear algebra backend of LR-TDDFT and BSE";
+        item.category = "Linear Response TDDFT";
+        item.type = "String";
+        item.description = R"(Library used for the distributed dense matrix operations of LR-TDDFT and BSE (esolver_type `lr` or `ks-lr`): the AO-MO transformations, transition and difference density matrices, transposes, the gradient terms, the `scalapack`/`scalapack_chol` Z-vector solves of `lr_grad_solver`, state tracking, and the BSE matrix products.
+* `default`: ScaLAPACK.
+* `ddla`: LibDDLA on the same block-cyclic process grid. Requires ABACUS built with `-DENABLE_DDLA=ON`. With `device=gpu`, LibDDLA must be built with GPU support and every MPI process needs its own GPU; each rank's local blocks are copied to its GPU for every operation.
+
+[NOTE] Redistributions between block-cyclic layouts (p?gemr2d) and the eigensolvers (`lr_solver`, ELPA in BSE) are not affected.)";
+        item.default_value = "default";
+        item.unit = "";
+        item.check_value = [](const Input_Item& item, const Parameter& para) {
+            if (para.input.lr_la_backend != "ddla")
+            {
+                return;
+            }
+#ifndef __DDLA
+            ModuleBase::WARNING_QUIT("ReadInput",
+                                     "lr_la_backend is set to ddla, but ABACUS is not built with LibDDLA support.\n"
+                                     " Please rebuild ABACUS with -DENABLE_DDLA=ON or set lr_la_backend to default.");
+#endif
+        };
+        read_sync_string(input.lr_la_backend);
         this->add_item(item);
     }
     {

@@ -38,10 +38,12 @@ void Evolve_elec<Device>::solve_psi(const std::vector<EijOutputInfo>& eij_output
                                     const int propagator,
                                     const bool use_tensor,
                                     const bool use_lapack,
+                                    const ModuleBase::DdlaContext* ddla,
                                     module_rt::TD_MovingGauge* td_mg,
                                     const UnitCell* ucell,
                                     const std::vector<ModuleBase::Vector3<double>>& kvec_d,
-                                    const bool use_td_moving_gauge)
+                                    const bool use_td_moving_gauge,
+                                    ResidentPropagation* resident)
 {
     ModuleBase::TITLE("Evolve_elec", "solve_psi");
     ModuleBase::timer::start("Evolve_elec", "solve_psi");
@@ -109,9 +111,12 @@ void Evolve_elec<Device>::solve_psi(const std::vector<EijOutputInfo>& eij_output
                        use_td_moving_gauge,
                        &(ekb(ik, 0)),
                        propagator,
+                       ddla,
                        ofs_running,
                        print_matrix,
-                       eij_output[ik]);
+                       eij_output[ik],
+                       resident,
+                       ik);
             // GlobalV::ofs_running << "Print ekb: " << std::endl;
             // ekb.print(GlobalV::ofs_running);
         }
@@ -292,7 +297,7 @@ void Evolve_elec<Device>::solve_psi(const std::vector<EijOutputInfo>& eij_output
 }
 
 template class Evolve_elec<base_device::DEVICE_CPU>;
-#if ((defined __CUDA) /* || (defined __ROCM) */)
+#if ((defined __CUDA) || (defined __ROCM))
 template class Evolve_elec<base_device::DEVICE_GPU>;
 #endif
 } // namespace module_rt

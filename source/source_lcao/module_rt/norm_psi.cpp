@@ -4,7 +4,7 @@
 #include "source_base/global_function.h" // ModuleBase::GlobalFunc::ZEROS
 #include "source_base/module_container/ATen/kernels/blas.h"
 #include "source_base/module_external/blas_connector.h"
-#include "source_base/module_external/scalapack_connector.h"
+#include "source_base/module_external/ddla_linalg.h"
 #include "source_base/timer.h"
 
 #ifdef __CUBLASMP
@@ -29,89 +29,8 @@ inline int globalIndex(int localindex, int nblk, int nprocs, int myproc)
     return gIndex;
 }
 
-void norm_psi(const Parallel_Blkcyclic& matrix_layout,
-              const Parallel_Blkcyclic& wfc_layout,
-              const Parallel_Blkcyclic& mo_repr_layout,
-              const int nband,
-              const int nlocal,
-              const std::complex<double>* Stmp,
-              std::complex<double>* psi_k,
-              std::ofstream& ofs_running,
-              const int print_matrix)
+void norm_psi_scaling(const Parallel_Blkcyclic& mo_repr_layout, const int nband, std::complex<double>* mo_ovlp)
 {
-    assert(wfc_layout.size() > 0 && matrix_layout.size() > 0 && mo_repr_layout.size() > 0);
-
-    std::complex<double>* tmp1 = new std::complex<double>[wfc_layout.size()];
-    ModuleBase::GlobalFunc::ZEROS(tmp1, wfc_layout.size());
-
-    std::complex<double>* mo_ovlp = new std::complex<double>[mo_repr_layout.size()];
-    ModuleBase::GlobalFunc::ZEROS(mo_ovlp, mo_repr_layout.size());
-
-    ScalapackConnector::gemm('N',
-                             'N',
-                             nlocal,
-                             nband,
-                             nlocal,
-                             1.0,
-                             Stmp,
-                             1,
-                             1,
-                             matrix_layout.desc(),
-                             psi_k,
-                             1,
-                             1,
-                             wfc_layout.desc(),
-                             0.0,
-                             tmp1,
-                             1,
-                             1,
-                             wfc_layout.desc());
-
-    ScalapackConnector::gemm('C',
-                             'N',
-                             nband,
-                             nband,
-                             nlocal,
-                             1.0,
-                             psi_k,
-                             1,
-                             1,
-                             wfc_layout.desc(),
-                             tmp1,
-                             1,
-                             1,
-                             wfc_layout.desc(),
-                             0.0,
-                             mo_ovlp,
-                             1,
-                             1,
-                             mo_repr_layout.desc());
-
-    if (print_matrix)
-    {
-        ofs_running << "original Cij :" << std::endl;
-        for (int i = 0; i < mo_repr_layout.ncloc(); i++)
-        {
-            const int in = i * mo_repr_layout.desc()[8];
-            for (int j = 0; j < mo_repr_layout.nrloc(); j++)
-            {
-                double aa = mo_ovlp[in + j].real();
-                double bb = mo_ovlp[in + j].imag();
-                if (std::abs(aa) < 1e-8)
-                {
-                    aa = 0.0;
-                }
-                if (std::abs(bb) < 1e-8)
-                {
-                    bb = 0.0;
-                }
-                ofs_running << aa << "+" << bb << "i ";
-            }
-            ofs_running << std::endl;
-        }
-        ofs_running << std::endl;
-    }
-
     int naroc[2] = {0, 0}; // maximum number of row or column
 
     for (int iprow = 0; iprow < mo_repr_layout.nrproc(); ++iprow)
@@ -150,28 +69,100 @@ void norm_psi(const Parallel_Blkcyclic& matrix_layout,
             }
         } // loop ipcol
     } // loop iprow
+}
+
+void norm_psi(const Parallel_Blkcyclic& matrix_layout,
+              const Parallel_Blkcyclic& wfc_layout,
+              const Parallel_Blkcyclic& mo_repr_layout,
+              const ModuleBase::DdlaContext* ddla,
+              const int nband,
+              const int nlocal,
+              const std::complex<double>* Stmp,
+              std::complex<double>* psi_k,
+              std::ofstream& ofs_running,
+              const int print_matrix)
+{
+    assert(wfc_layout.size() > 0 && matrix_layout.size() > 0 && mo_repr_layout.size() > 0);
+
+    std::complex<double>* tmp1 = new std::complex<double>[wfc_layout.size()];
+    ModuleBase::GlobalFunc::ZEROS(tmp1, wfc_layout.size());
+
+    std::complex<double>* mo_ovlp = new std::complex<double>[mo_repr_layout.size()];
+    ModuleBase::GlobalFunc::ZEROS(mo_ovlp, mo_repr_layout.size());
+
+    ModuleBase::ddla_linalg::gemm(ddla,
+            'N',
+                             'N',
+                             nlocal,
+                             nband,
+                             nlocal,
+                             1.0,
+                             Stmp,
+            matrix_layout.desc(),
+            psi_k,
+            wfc_layout.desc(),
+            0.0,
+            tmp1,
+            wfc_layout.desc());
+
+    ModuleBase::ddla_linalg::gemm(ddla,
+            'C',
+                             'N',
+                             nband,
+                             nband,
+                             nlocal,
+                             1.0,
+                             psi_k,
+            wfc_layout.desc(),
+            tmp1,
+            wfc_layout.desc(),
+            0.0,
+            mo_ovlp,
+            mo_repr_layout.desc());
+
+    if (print_matrix)
+    {
+        ofs_running << "original Cij :" << std::endl;
+        for (int i = 0; i < mo_repr_layout.ncloc(); i++)
+        {
+            const int in = i * mo_repr_layout.desc()[8];
+            for (int j = 0; j < mo_repr_layout.nrloc(); j++)
+            {
+                double aa = mo_ovlp[in + j].real();
+                double bb = mo_ovlp[in + j].imag();
+                if (std::abs(aa) < 1e-8)
+                {
+                    aa = 0.0;
+                }
+                if (std::abs(bb) < 1e-8)
+                {
+                    bb = 0.0;
+                }
+                ofs_running << aa << "+" << bb << "i ";
+            }
+            ofs_running << std::endl;
+        }
+        ofs_running << std::endl;
+    }
+
+    norm_psi_scaling(mo_repr_layout, nband, mo_ovlp);
 
     BlasConnector::copy(wfc_layout.size(), psi_k, 1, tmp1, 1);
 
-    ScalapackConnector::gemm('N',
+    ModuleBase::ddla_linalg::gemm(ddla,
+            'N',
                              'N',
                              nlocal,
                              nband,
                              nband,
                              1.0,
                              tmp1,
-                             1,
-                             1,
-                             wfc_layout.desc(),
-                             mo_ovlp,
-                             1,
-                             1,
-                             mo_repr_layout.desc(),
-                             0.0,
-                             psi_k,
-                             1,
-                             1,
-                             wfc_layout.desc());
+            wfc_layout.desc(),
+            mo_ovlp,
+            mo_repr_layout.desc(),
+            0.0,
+            psi_k,
+            wfc_layout.desc());
 
     if (print_matrix)
     {
@@ -642,7 +633,7 @@ template void norm_psi_tensor_lapack<base_device::DEVICE_CPU>(const int nband,
                                                               ct::Tensor& psi_k,
                                                               std::ofstream& ofs_running,
                                                               const int print_matrix);
-#if ((defined __CUDA) /* || (defined __ROCM) */)
+#if ((defined __CUDA) || (defined __ROCM))
 template void norm_psi_tensor_lapack<base_device::DEVICE_GPU>(const int nband,
                                                               const int nlocal,
                                                               const ct::Tensor& Stmp,

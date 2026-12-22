@@ -1,4 +1,5 @@
 #include "symm_rotation_k.h"
+#include "source_base/module_external/ddla_linalg.h"
 #include "source_base/constants.h"
 #include <algorithm>
 #include <cassert>
@@ -140,6 +141,13 @@ namespace ModuleSymmetry
     std::vector<std::vector<std::complex<double>>> Symmetry_rotation_k::restore_dm(const K_Vectors& kv,
         const std::vector<std::vector<std::complex<double>>>& dm_k_ibz, const Parallel_Blkcyclic& pv)const
     {
+        return this->restore_dm(kv, dm_k_ibz, pv, nullptr);
+    }
+
+    std::vector<std::vector<std::complex<double>>> Symmetry_rotation_k::restore_dm(const K_Vectors& kv,
+        const std::vector<std::vector<std::complex<double>>>& dm_k_ibz, const Parallel_Blkcyclic& pv,
+        const ModuleBase::DdlaContext* ddla)const
+    {
         ModuleBase::TITLE("Symmetry_rotation_k", "restore_dm");
         // The sparse path holds two full nbasis x nbasis matrices on every process; keep the
         // distributed dense products for large bases or when asked for.
@@ -187,7 +195,7 @@ namespace ModuleSymmetry
                     for (const int op : little_group)
                     {
                         const std::vector<std::complex<double>> rotated = this->rot_matrix_ao(
-                            dm_k_ibz[ik_local + is * nk], ik_ibz, little_group.size(), op, pv);
+                            dm_k_ibz[ik_local + is * nk], ik_ibz, little_group.size(), op, pv, false, ddla);
                         for (size_t i = 0; i < projected.size(); ++i)
                         {
                             projected[i] += rotated[i];
@@ -205,7 +213,7 @@ namespace ModuleSymmetry
                     }
                     else if (isym_kvd.first < nsym_)
                     { //space group operations
-                        dm_k_full.push_back(this->rot_matrix_ao(projected, ik_ibz, kv.kstars[ik_ibz].size(), isym_kvd.first, pv));
+                        dm_k_full.push_back(this->rot_matrix_ao(projected, ik_ibz, kv.kstars[ik_ibz].size(), isym_kvd.first, pv, false, ddla));
                     }
                     else
                     {    // antiunitary elements: Theta * (spatial operation)
@@ -225,12 +233,12 @@ namespace ModuleSymmetry
                             // m=0: gray group: the space-group part of anti-unitary elements are the same of the unitary elements, isym_M < nsym_
                             // m!=0: Shubnikov group: using different space-group part of anti-unitary elements stored in gmatrix_anti with isym_M >= nsym_
                             dm_k_full.push_back(this->trs_spin_rotate(
-                                this->rot_matrix_ao(projected, ik_ibz, kv.kstars[ik_ibz].size(), isym_M, pv, false),
-                                sigma_y, pv, 1.0));
+                                this->rot_matrix_ao(projected, ik_ibz, kv.kstars[ik_ibz].size(), isym_M, pv, false, ddla),
+                                sigma_y, pv, 1.0, ddla));
                         }
                         else
                         {
-                            dm_k_full.push_back(this->rot_matrix_ao(projected, ik_ibz, kv.kstars[ik_ibz].size(), isym_M, pv, true));
+                            dm_k_full.push_back(this->rot_matrix_ao(projected, ik_ibz, kv.kstars[ik_ibz].size(), isym_M, pv, true, ddla));
                         }
                     }
                 }
@@ -783,4 +791,79 @@ namespace ModuleSymmetry
 #endif
         return out;
     }
+
+    std::vector<std::vector<double>> Symmetry_rotation_k::restore_dm(const K_Vectors& kv,
+        const std::vector<std::vector<double>>& dm_k_ibz, const Parallel_Blkcyclic& pv,
+        const ModuleBase::DdlaContext* ddla)const
+    {
+        return dm_k_ibz;// do nothing for gamma_only
+    }
+
+    std::vector<std::complex<double>> Symmetry_rotation_k::rot_matrix_ao(
+        const std::vector<std::complex<double>>& DMkibz, const int ik_ibz,
+        const int kstar_size, const int isym, const Parallel_Blkcyclic& pv,
+        const bool TRS_conj, const ModuleBase::DdlaContext* ddla) const
+    {
+        if (ddla == nullptr)
+        {
+            return this->rot_matrix_ao(DMkibz, ik_ibz, kstar_size, isym, pv, TRS_conj);
+        }
+#ifdef __MPI
+        using Complex = std::complex<double>;
+        using ModuleBase::ddla_linalg::ResidentMatrix;
+        const std::vector<Complex>& rotation = this->Ms_[ik_ibz].at(isym);
+        const ResidentMatrix<Complex> m(ddla, rotation.data(), pv.desc());
+        const ResidentMatrix<Complex> density(ddla, DMkibz.data(), pv.desc());
+        ResidentMatrix<Complex> temporary(ddla, pv.desc());
+        std::vector<Complex> result(pv.size(), Complex(0.0, 0.0));
+        ResidentMatrix<Complex> output(ddla, result.data(), pv.desc(), false);
+        const int n = pv.nrglb();
+        const Complex one(1.0, 0.0);
+        const Complex zero(0.0, 0.0);
+        const Complex scale(1.0 / static_cast<double>(kstar_size), 0.0);
+        // M^H P M for both kinds of star member, as in the native path.
+        ModuleBase::ddla_linalg::gemm('C', 'N', n, n, n, one, m, density, zero, temporary);
+        ModuleBase::ddla_linalg::gemm('N', 'N', n, n, n, scale, temporary, m, zero, output);
+        output.copy_to_host(result.data());
+        // Scalar time reversal also conjugates the atom-dependent Bloch phases in M.
+        if (TRS_conj)
+        {
+            for (Complex& value : result) { value = std::conj(value); }
+        }
+        return result;
+#else
+        return this->rot_matrix_ao(DMkibz, ik_ibz, kstar_size, isym, pv, TRS_conj);
+#endif
+    }
+
+    std::vector<std::complex<double>> Symmetry_rotation_k::trs_spin_rotate(
+        const std::vector<std::complex<double>>& X,
+        const std::vector<std::complex<double>>& sigma_y,
+        const Parallel_Blkcyclic& pv, const double scale,
+        const ModuleBase::DdlaContext* ddla) const
+    {
+        if (ddla == nullptr) { return this->trs_spin_rotate(X, sigma_y, pv, scale); }
+#ifdef __MPI
+        using Complex = std::complex<double>;
+        using ModuleBase::ddla_linalg::ResidentMatrix;
+        std::vector<Complex> conjugated = X;
+        for (Complex& value : conjugated) { value = std::conj(value); }
+        const ResidentMatrix<Complex> spin(ddla, sigma_y.data(), pv.desc());
+        const ResidentMatrix<Complex> density(ddla, conjugated.data(), pv.desc());
+        ResidentMatrix<Complex> temporary(ddla, pv.desc());
+        std::vector<Complex> result(pv.size(), Complex(0.0, 0.0));
+        ResidentMatrix<Complex> output(ddla, result.data(), pv.desc(), false);
+        const int n = pv.nrglb();
+        const Complex one(1.0, 0.0);
+        const Complex zero(0.0, 0.0);
+        const Complex weight(scale, 0.0);
+        ModuleBase::ddla_linalg::gemm('N', 'N', n, n, n, one, spin, density, zero, temporary);
+        ModuleBase::ddla_linalg::gemm('N', 'N', n, n, n, weight, temporary, spin, zero, output);
+        output.copy_to_host(result.data());
+        return result;
+#else
+        return this->trs_spin_rotate(X, sigma_y, pv, scale);
+#endif
+    }
+
 }

@@ -13,9 +13,27 @@
 
 class Parallel_Blkcyclic; // Defined in source/source_base/parallel_blkcyc.h
 
+namespace ModuleBase
+{
+class DdlaContext;
+}
+
 namespace module_rt
 {
 #ifdef __MPI
+/**
+ *  @brief turn the band overlap psi^H S psi into the normalization factors
+ *
+ * Within the leading nband x nband block of the local Eij-layout matrix,
+ * replace each diagonal element by 1 / sqrt(Re(diagonal)) and each
+ * off-diagonal element by zero.
+ *
+ * @param[in] pv information of parallel
+ * @param[in] nband number of bands
+ * @param[in,out] Cij local block in the Eij layout (leading dimension nrloc)
+ */
+void norm_psi_scaling(const Parallel_Blkcyclic& mo_repr_layout, const int nband, std::complex<double>* Cij);
+
 /**
  *  @brief normalize the wave function
  *
@@ -32,6 +50,7 @@ namespace module_rt
 void norm_psi(const Parallel_Blkcyclic& matrix_layout,
               const Parallel_Blkcyclic& wfc_layout,
               const Parallel_Blkcyclic& mo_repr_layout,
+              const ModuleBase::DdlaContext* ddla,
               const int nband,
               const int nlocal,
               const std::complex<double>* Stmp,

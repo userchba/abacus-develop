@@ -175,6 +175,49 @@ struct lapack_hegvd<T, DEVICE_GPU> {
     }
 };
 
+template <typename T>
+struct lapack_getrf<T, DEVICE_GPU> {
+    void operator()(
+        const int& m,
+        const int& n,
+        T* Mat,
+        const int& lda,
+        int* ipiv)
+    {
+        // hipSolverConnector has no getrf yet: factorize on the host like trtri/potrf above.
+        std::vector<T> H_Mat(static_cast<size_t>(lda) * n);
+        std::vector<int> H_ipiv(std::max(1, std::min(m, n)));
+        hipErrcheck(hipMemcpy(H_Mat.data(), Mat, sizeof(T) * H_Mat.size(), hipMemcpyDeviceToHost));
+        lapack_getrf<T, DEVICE_CPU>()(m, n, H_Mat.data(), lda, H_ipiv.data());
+        hipErrcheck(hipMemcpy(Mat, H_Mat.data(), sizeof(T) * H_Mat.size(), hipMemcpyHostToDevice));
+        hipErrcheck(hipMemcpy(ipiv, H_ipiv.data(), sizeof(int) * std::min(m, n), hipMemcpyHostToDevice));
+    }
+};
+
+template <typename T>
+struct lapack_getrs<T, DEVICE_GPU> {
+    void operator()(
+        const char& trans,
+        const int& n,
+        const int& nrhs,
+        T* A,
+        const int& lda,
+        const int* ipiv,
+        T* B,
+        const int& ldb)
+    {
+        // Host solve with the LU factors and pivots of lapack_getrf above.
+        std::vector<T> H_A(static_cast<size_t>(lda) * n);
+        std::vector<int> H_ipiv(std::max(1, n));
+        std::vector<T> H_B(static_cast<size_t>(ldb) * nrhs);
+        hipErrcheck(hipMemcpy(H_A.data(), A, sizeof(T) * H_A.size(), hipMemcpyDeviceToHost));
+        hipErrcheck(hipMemcpy(H_ipiv.data(), ipiv, sizeof(int) * n, hipMemcpyDeviceToHost));
+        hipErrcheck(hipMemcpy(H_B.data(), B, sizeof(T) * H_B.size(), hipMemcpyDeviceToHost));
+        lapack_getrs<T, DEVICE_CPU>()(trans, n, nrhs, H_A.data(), lda, H_ipiv.data(), H_B.data(), ldb);
+        hipErrcheck(hipMemcpy(B, H_B.data(), sizeof(T) * H_B.size(), hipMemcpyHostToDevice));
+    }
+};
+
 template struct set_matrix<float,  DEVICE_GPU>;
 template struct set_matrix<double, DEVICE_GPU>;
 template struct set_matrix<std::complex<float>,  DEVICE_GPU>;
@@ -204,6 +247,16 @@ template struct lapack_hegvd<float,  DEVICE_GPU>;
 template struct lapack_hegvd<double, DEVICE_GPU>;
 template struct lapack_hegvd<std::complex<float>,  DEVICE_GPU>;
 template struct lapack_hegvd<std::complex<double>, DEVICE_GPU>;
+
+template struct lapack_getrf<float,  DEVICE_GPU>;
+template struct lapack_getrf<double, DEVICE_GPU>;
+template struct lapack_getrf<std::complex<float>,  DEVICE_GPU>;
+template struct lapack_getrf<std::complex<double>, DEVICE_GPU>;
+
+template struct lapack_getrs<float,  DEVICE_GPU>;
+template struct lapack_getrs<double, DEVICE_GPU>;
+template struct lapack_getrs<std::complex<float>,  DEVICE_GPU>;
+template struct lapack_getrs<std::complex<double>, DEVICE_GPU>;
 
 } // namespace kernels
 } // namespace container
