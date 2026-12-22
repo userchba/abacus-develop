@@ -87,22 +87,9 @@ endforeach()
 
 # Every LaConnector operation on every kind this build has, against
 # ScaLAPACK; also runs with DDLA and CUDA unavailable (native only).
-# As for the abacus executable (source/CMakeLists.txt): with ROCm, or LibDDLA
-# without CUDA, the selected ScaLAPACK/LAPACK/BLAS come first, before the
-# vendor solver libraries whose own BLAS/LAPACK copies would interpose.
-set(LA_CONNECTOR_MATH_FIRST)
-if((USE_ROCM OR (ENABLE_DDLA AND NOT USE_CUDA))
-   AND NOT
-       (MKL_FOUND
-        OR USE_KML
-        OR USE_SW
-        OR USE_DSP))
-  set(LA_CONNECTOR_MATH_FIRST ${ScaLAPACK_LIBRARIES} ${LAPACK_LIBRARIES}
-                              ${BLAS_LIBRARIES})
-endif()
 addtest(
   TARGET MODULE_BASE_la_connector
-  LIBS ${LA_CONNECTOR_MATH_FIRST} parameter base device ${BLACS_LIB}
+  LIBS parameter base device ${BLACS_LIB}
   SOURCES ../unittests/test_la_connector.cpp)
 if(ENABLE_DDLA)
   target_link_libraries(MODULE_BASE_la_connector PRIVATE ddla::ddla)

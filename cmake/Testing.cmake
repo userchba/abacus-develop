@@ -72,9 +72,22 @@ function(AddTest) # function for UT
   # Dependencies & link library
   # Share the numerical/MPI/OpenMP runtime closure but not
   # the optional feature closure of the final binary
+  # As for the abacus executable (source/CMakeLists.txt): with ROCm, or LibDDLA
+  # without CUDA, the selected ScaLAPACK/LAPACK/BLAS come first, before the
+  # vendor solver libraries whose own BLAS/LAPACK copies would interpose.
+  set(UT_MATH_FIRST)
+  if((USE_ROCM OR (ENABLE_DDLA AND NOT USE_CUDA))
+     AND NOT
+         (MKL_FOUND
+          OR USE_KML
+          OR USE_SW
+          OR USE_DSP))
+    set(UT_MATH_FIRST ${ScaLAPACK_LIBRARIES} ${LAPACK_LIBRARIES}
+                      ${BLAS_LIBRARIES})
+  endif()
   target_link_libraries(
-    ${UT_TARGET} PRIVATE ${UT_LIBS} GTest::gtest_main GTest::gmock_main
-                         abacus::linalg_libs)
+    ${UT_TARGET} PRIVATE ${UT_MATH_FIRST} ${UT_LIBS} GTest::gtest_main
+                         GTest::gmock_main abacus::linalg_libs)
   if(BUILD_TESTING AND ENABLE_GOOGLEBENCH)
     target_link_libraries(${UT_TARGET} PRIVATE benchmark::benchmark)
   endif()

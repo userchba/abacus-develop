@@ -1279,7 +1279,11 @@ TEST_F(InputTest, Item_test)
         TestParameters::input(param).basis_type = "lcao";
         TestParameters::input(param).device = "gpu";
         it->second.reset_value(it->second, param);
+#if !defined(__CUDA) && defined(__DDLA)
+        EXPECT_EQ(TestParameters::input(param).ks_solver, "ddla");
+#else
         EXPECT_EQ(TestParameters::input(param).ks_solver, "cusolver");
+#endif
 
         TestParameters::input(param).ks_solver = "genelpa";
         TestParameters::input(param).basis_type = "lcao";
