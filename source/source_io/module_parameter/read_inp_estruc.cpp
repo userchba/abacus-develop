@@ -2,9 +2,6 @@
 #include "source_base/tool_quit.h"
 #include "read_input.h"
 #include "read_input_tool.h"
-#if defined(__ELPA) && defined(_OPENMP)
-#include <omp.h>
-#endif
 
 namespace ModuleIO
 {
@@ -208,19 +205,6 @@ Then the user has to correct the input file and restart the calculation.)";
                     ModuleBase::WARNING_QUIT("ReadInput", "LCAO in plane wave can only done with lapack.");
                 }
             }
-#if defined(__ELPA) && defined(_OPENMP)
-            const bool lcao_elpa2 = para.input.basis_type == "lcao" && ks_solver == "genelpa";
-            const bool pw_elpa2 = para.input.basis_type == "pw" && ks_solver == "dav_subspace"
-                                  && para.input.diag_subspace == 1;
-            if (para.input.device == "cpu" && (lcao_elpa2 || pw_elpa2) && omp_get_max_threads() > 1)
-            {
-                const std::string warning = "CPU ELPA2 OpenMP advisory: avoid ELPA 2026.02.001 for multi-threaded CPU runs. "
-                                            "It is affected by the OpenMP performance regression introduced in 2025.06.001 "
-                                            "and fixed in 2026.02.002. Use ELPA 2026.02.002 or later.";
-                ModuleBase::WARNING("ReadInput", warning);
-                std::cout << "WARNING: " << warning << std::endl;
-            }
-#endif
         };
         this->add_item(item);
     }
