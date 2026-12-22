@@ -233,14 +233,14 @@ void ESolver_KS_LCAO<TK, TR>::before_scf(UnitCell &ucell, const int istep, const
     // 9) set the XC type before the first XC calculation in elecstate::init_scf, Peize Lin add 2016-12-03
     this->exx_nao.before_scf(ucell, this->kv, orb_, this->pv, this->p_chgmix, istep, *this->inp_, this->exx_info_);
 
-    // 10) initialize DM(R) with the sparsity pattern of H(R)
+    // 10) initialize DM(R) with the sparsity pattern of H(R), without the cells only exact exchange needs
     hamilt::HamiltLCAO<TK, TR>* hamilt_lcao = dynamic_cast<hamilt::HamiltLCAO<TK, TR> *>(this->p_hamilt);
 
     if (!hamilt_lcao)
     {
         ModuleBase::WARNING_QUIT("ESolver_KS_LCAO::before_scf", "p_hamilt does not exist");
     }
-    this->dmat.dm->init_dmr(*hamilt_lcao->getHR());
+    LCAO_domain::init_dmr(*this->inp_, *hamilt_lcao, *this->dmat.dm);
 
     // 11) decide the strategy for initializing the charge density and DMR
     if (istep == 0) // at the first SCF step, initialize from files when requested

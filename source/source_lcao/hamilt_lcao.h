@@ -116,6 +116,14 @@ class HamiltLCAO : public Hamilt<TK>
         return this->hR.get();
     }
 
+    /// Atom pairs and cells of H(R), in the format of HContainer::get_ijr_info(), before exact exchange
+    /// added all cells of the Born-von Karman supercell. Empty if exact exchange added nothing on this
+    /// rank, or if this rank held no atom pair before.
+    const std::vector<int>& get_ijr_before_exx() const
+    {
+        return this->ijr_before_exx_;
+    }
+
     /// get SR pointer of *this->sR, which is a HContainer<TR> and contains S(R)
     HContainer<TR>* getSR()
     {
@@ -203,6 +211,9 @@ class HamiltLCAO : public Hamilt<TK>
 
     /// Keep both spin channels aligned with dynamically added H(R) blocks.
     void synchronize_spin_storage();
+
+    //! see get_ijr_before_exx()
+    std::vector<int> ijr_before_exx_;
 
     int refresh_times = 1;
 
