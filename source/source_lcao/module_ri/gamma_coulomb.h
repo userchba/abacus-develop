@@ -66,5 +66,25 @@ void gamma_coulomb(LRI_CV<T>& cv, const UnitCell& cell, const std::vector<int>& 
         }
     }
 }
+
+// Export-only Gamma: all images of each ordered atom pair must be on
+// its owner. Keep the short-range V cache only for the current batch.
+template <class T>
+void gamma_coefficients(LRI_CV<T>& cv, const UnitCell& cell, const std::vector<int>& rows,
+                        const std::vector<GammaNeighbor>& neighbors, GammaRows<RI::Tensor<T>>& result)
+{
+    const std::map<std::string, bool> flags{{"cal_dC", false}, {"writable_Cws", true},
+                                             {"writable_dCws", false}, {"writable_Vws", true},
+                                             {"writable_dVws", false}};
+    constexpr std::size_t chunk = 4;
+    for (std::size_t begin = 0; begin < rows.size(); begin += chunk)
+    {
+        const std::size_t end = std::min(begin + chunk, rows.size());
+        const std::vector<int> batch(rows.begin() + begin, rows.begin() + end);
+        const GammaRows<RI::Tensor<T>> images = cv.cal_Cs_dCs(cell, batch, neighbors, flags).first;
+        fold_gamma_rows(images, result);
+        cv.clear_cache();
+    }
+}
 } // namespace ExxLriDetail
 #endif
