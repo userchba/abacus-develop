@@ -20,7 +20,7 @@ void add_potential(const GintInfo& info, const HContainer<double>& grid, HContai
     hamilt::GammaTransfer* plan = info.transfer_plan(true);
     if (plan)
     {
-        ModuleBase::timer::Scope timer("Gint", "hr_gint_to_hR");
+        ModuleBase::timer::Scope timer("Gint", "gamma_potential");
         if (plan->scatter_add(grid, result)) return;
     }
 #endif

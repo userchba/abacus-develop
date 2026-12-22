@@ -160,9 +160,11 @@ call. Ranks without a local grid must participate. A layout change on any
 rank triggers a collective rebuild, while unsupported layouts use the
 general transfer. The plan keeps host buffers and a grid index per value
 for each direction, capped at 64 Mi elements per buffer. Check
-`dm_2d_to_gint`, `hr_gint_to_hR` and, when above the timer reporting
-threshold, `gamma_gather`, `gamma_scatter_add` and `build_gamma_transfer`.
-Leave the option unset for the original transfers.
+`dm_2d_to_gint` and `gamma_potential` for the two directions. When above
+the timer reporting threshold, `gamma_gather` and `gamma_scatter_add`
+measure value transfers after setup. A fallback uses `hr_gint_to_hR`.
+Real Gamma LR matrices fold periodic images before allocating their
+contiguous storage. Leave the option unset for the original transfers.
 
 ### Real Gamma force integration
 

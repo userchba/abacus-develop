@@ -13,8 +13,6 @@
 #include <mpi.h>
 #endif
 
-// test_size is the number of atoms in the unitcell
-// modify test_size to test different size of unitcell
 int test_size = 2;
 int test_nw = 10;
 class TransferTest : public ::testing::Test
@@ -27,7 +25,6 @@ class TransferTest : public ::testing::Test
         MPI_Comm_rank(MPI_COMM_WORLD, &my_rank);
 #endif
 
-        // set up a unitcell, with one element and test_size atoms, each atom has test_nw orbitals
         ucell.ntype = 1;
         ucell.nat = test_size;
         ucell.atoms = new Atom[ucell.ntype];
@@ -358,6 +355,8 @@ TEST_F(TransferTest, paraToSerial)
 TEST_F(TransferTest, GammaPlanRebindsBuffersAndRebuildsCollectively)
 {
     hamilt::GammaTransfer plan;
+    HR_para->fix_gamma();
+    HR_para->allocate(nullptr, true);
     for (int step = 0; step < 3; ++step)
     {
         const bool empty = step == 2 && my_rank == 0;
