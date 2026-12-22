@@ -233,6 +233,24 @@ if(ENABLE_MPI)
         $<TARGET_FILE:MODULE_HSOLVER_LCAO_sk_cut> ${MPIEXEC_POSTFLAGS})
     set_tests_properties(MODULE_HSOLVER_LCAO_sk_cut_parallel
                          PROPERTIES PROCESSORS 4)
+
+    # The test counts the ScaLAPACK calls with GNU linker wrappers.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      addtest(
+        TARGET MODULE_HSOLVER_LCAO_scalapack
+        LIBS parameter base psi device
+        SOURCES test_diago_scalapack.cpp ../diago_scalapack.cpp)
+      target_link_options(
+        MODULE_HSOLVER_LCAO_scalapack PRIVATE "LINKER:--wrap=pdsygvx_"
+        "LINKER:--wrap=pzhegvx_")
+      add_test(
+        NAME MODULE_HSOLVER_LCAO_scalapack_np4
+        COMMAND
+          ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+          $<TARGET_FILE:MODULE_HSOLVER_LCAO_scalapack> ${MPIEXEC_POSTFLAGS})
+      set_tests_properties(MODULE_HSOLVER_LCAO_scalapack_np4
+                           PROPERTIES PROCESSORS 4)
+    endif()
     if(ENABLE_DDLA)
       addtest(
         TARGET MODULE_HSOLVER_LCAO_ddla
