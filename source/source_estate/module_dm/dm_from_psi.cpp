@@ -19,6 +19,8 @@
 #ifdef __MPI
 #include "source_base/module_external/blacs_connector.h"
 #include "source_base/module_external/scalapack_connector.h"
+
+#include <mpi.h>
 #endif
 
 #ifdef __DDLA
@@ -34,7 +36,6 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
-#include <mpi.h>
 #endif
 
 namespace module_dm
@@ -106,6 +107,32 @@ void fill_weighted_wfc(const Parallel_Orbitals* ParaV,
     }
 }
 
+/**
+ * @brief Number of leading bands that the GEMM of k-point ik has to include
+ *
+ * The bands behind the last nonzero weight are empty and add nothing to
+ * C W C^H. At least one band is kept, so that the GEMM still overwrites its
+ * output, and all of them when wg has fewer columns than there are bands (the
+ * legacy factor 1.0 of fill_weighted_wfc()). Collective over the grid of ParaV.
+ *
+ * @param nbands number of bands of the wavefunctions, over all processes
+ */
+int bands_in_dm(const Parallel_Orbitals* ParaV, const ModuleBase::matrix& wg, const int ik, const int nbands)
+{
+    int count = nbands;
+    while (nbands <= wg.nc && count > 1 && wg(ik, count - 1) == 0.0)
+    {
+        --count;
+    }
+#ifdef __MPI
+    // The GEMM needs the same count everywhere, also if the weights differ by roundoff.
+    MPI_Allreduce(MPI_IN_PLACE, &count, 1, MPI_INT, MPI_MAX, ParaV->para_2d().comm());
+#else
+    (void)ParaV;
+#endif
+    return count;
+}
+
 #ifdef __MPI
 /**
  * @brief Distributed GEMM: P = (C W) C^H
@@ -113,6 +140,7 @@ void fill_weighted_wfc(const Parallel_Orbitals* ParaV,
  * The column-major wavefunction has basis rows and band columns. psi1 is the
  * weighted C W and psi2 is C; real wavefunctions need only the transpose.
  *
+ * @param nbands number of leading bands to include, see bands_in_dm()
  * @param ddla LibDDLA handle bound to the grid of the matrices, or nullptr for ScaLAPACK
  */
 template <typename TK>
@@ -121,6 +149,7 @@ void gemm_dm(const psi::Psi<TK>& psi1,
              TK* dm_out,
              const int* desc_psi,
              const int* desc_dm,
+             const int nbands,
              const ModuleBase::DdlaContext* ddla)
 {
     const bool is_real = std::is_same<TK, double>::value;
@@ -131,7 +160,6 @@ void gemm_dm(const psi::Psi<TK>& psi1,
     const char n_char = 'N';
     const char adjoint = is_real ? 'T' : 'C';
     const int nlocal = desc_dm[2];
-    const int nbands = desc_psi[3];
     ModuleBase::ddla_linalg::gemm(ddla,
                                   n_char,
                                   adjoint,
@@ -150,9 +178,9 @@ void gemm_dm(const psi::Psi<TK>& psi1,
 }
 #else
 /**
- * @brief Serial column-major density-matrix product.
+ * @brief Serial column-major density-matrix product of the leading nbands bands.
  */
-void gemm_dm(const psi::Psi<double>& psi1, const psi::Psi<double>& psi2, double* dm_out)
+void gemm_dm(const psi::Psi<double>& psi1, const psi::Psi<double>& psi2, double* dm_out, const int nbands)
 {
     const double one_float = 1.0;
     const double zero_float = 0.0;
@@ -160,7 +188,6 @@ void gemm_dm(const psi::Psi<double>& psi1, const psi::Psi<double>& psi2, double*
     const char n_char = 'N';
     const char t_char = 'T';
     const int nlocal = psi1.get_nbasis();
-    const int nbands = psi1.get_nbands();
     BlasConnector::gemm_cm(n_char,
                            t_char,
                            nlocal,
@@ -178,7 +205,8 @@ void gemm_dm(const psi::Psi<double>& psi1, const psi::Psi<double>& psi2, double*
 
 void gemm_dm(const psi::Psi<std::complex<double>>& psi1,
              const psi::Psi<std::complex<double>>& psi2,
-             std::complex<double>* dm_out)
+             std::complex<double>* dm_out,
+             const int nbands)
 {
     const std::complex<double> one_complex = {1.0, 0.0};
     const std::complex<double> zero_complex = {0.0, 0.0};
@@ -186,7 +214,6 @@ void gemm_dm(const psi::Psi<std::complex<double>>& psi1,
     const char n_char = 'N';
     const char c_char = 'C';
     const int nlocal = psi1.get_nbasis();
-    const int nbands = psi1.get_nbands();
     BlasConnector::gemm_cm(n_char,
                            c_char,
                            nlocal,
@@ -221,10 +248,11 @@ void dmk_from_psi_impl(const Parallel_Orbitals* ParaV,
     wfc.fix_k(ik);
     fill_weighted_wfc(ParaV, wg, ik, wfc, wg_wfc);
 #ifdef __MPI
-    gemm_dm(wg_wfc, wfc, dmk_out, ParaV->desc_wfc, ParaV->para_2d().desc(), ddla);
+    const int nbands = bands_in_dm(ParaV, wg, ik, ParaV->desc_wfc[3]);
+    gemm_dm(wg_wfc, wfc, dmk_out, ParaV->desc_wfc, ParaV->para_2d().desc(), nbands, ddla);
 #else
     (void)ddla;
-    gemm_dm(wg_wfc, wfc, dmk_out);
+    gemm_dm(wg_wfc, wfc, dmk_out, bands_in_dm(ParaV, wg, ik, wfc.get_nbands()));
 #endif
 }
 
@@ -390,8 +418,9 @@ void dm_from_resident_impl(const Parallel_Orbitals* ParaV,
             ResidentMatrix<TK> dmk(ddla, dmk_pointer, desc_dm, false);
             const char n_char = 'N';
             const char adjoint = std::is_same<TK, double>::value ? 'T' : 'C';
+            const int nbands_dm = bands_in_dm(ParaV, wg, ik, nbands);
             ModuleBase::timer::start("dmk_from_psi", timer_name);
-            ModuleBase::ddla_linalg::gemm(n_char, adjoint, nlocal, nlocal, nbands, 1.0, weighted, wfc[ik], 0.0, dmk);
+            ModuleBase::ddla_linalg::gemm(n_char, adjoint, nlocal, nlocal, nbands_dm, 1.0, weighted, wfc[ik], 0.0, dmk);
             ModuleBase::timer::end("dmk_from_psi", timer_name);
             dmk.copy_to_host(dmk_pointer);
         }

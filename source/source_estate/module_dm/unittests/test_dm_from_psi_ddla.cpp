@@ -38,6 +38,10 @@
  *     (uploaded matrices and borrowed BackendView storage) and with a null
  *     context (ScaLAPACK on host matrices): every k-point block matches the
  *     ScaLAPACK dm_from_psi() and the wavefunctions are left unchanged.
+ *   - The ScaLAPACK dm_from_psi() matches sum_ib wg(ik, ib) C(:, ib) C(:, ib)^H
+ *     summed directly over all bands. The weights have empty bands at the end,
+ *     which the GEMM leaves out, an empty band between occupied ones, and one
+ *     k-point without any occupied band.
  */
 
 namespace
@@ -94,7 +98,14 @@ void init_orbitals(Parallel_Orbitals& pv, const DmCase& dc)
     pv.set_wfc_and_mo_layouts(dc.nlocal, dc.nbands);
 }
 
-// Wavefunctions of nk k-points, element (ik, iband, iw) from its global indices.
+// Element (ik, iband, ibasis) of the wavefunctions from its global indices.
+template <typename T>
+T wfc_value(const std::uint64_t ik, const std::uint64_t iband, const std::uint64_t ibasis)
+{
+    return matrix_value<T>((ik * 1000003ULL + iband) * 1000003ULL + ibasis);
+}
+
+// Wavefunctions of nk k-points.
 template <typename T>
 psi::Psi<T> make_wfc(const Parallel_Orbitals& pv, const DmCase& dc)
 {
@@ -109,8 +120,7 @@ psi::Psi<T> make_wfc(const Parallel_Orbitals& pv, const DmCase& dc)
             for (int iw = 0; iw < nrow; ++iw)
             {
                 const std::uint64_t ibasis = pv.para_2d().irglb(iw);
-                const std::uint64_t key = (ik * 1000003ULL + iband) * 1000003ULL + ibasis;
-                wfc.get_pointer()[static_cast<std::size_t>(ib) * nrow + iw] = matrix_value<T>(key);
+                wfc.get_pointer()[static_cast<std::size_t>(ib) * nrow + iw] = wfc_value<T>(ik, iband, ibasis);
             }
         }
     }
@@ -127,18 +137,51 @@ std::vector<T> all_values(const psi::Psi<T>& wfc)
     return std::vector<T>(begin, begin + wfc.size());
 }
 
-// Occupation-like weights: decreasing with the band, different for every k-point.
+// Occupation-like weights: decreasing with the band and different for every
+// k-point. Band 1 and the last bands are empty, and so is all of k-point 2.
 ModuleBase::matrix make_wg(const DmCase& dc)
 {
     ModuleBase::matrix wg(dc.nk, dc.nbands);
     for (int ik = 0; ik < dc.nk; ++ik)
     {
+        const int occupied = (ik == 2) ? 0 : dc.nbands / (ik + 2) + 1;
         for (int ib = 0; ib < dc.nbands; ++ib)
         {
-            wg(ik, ib) = (2.0 - 2.0 * ib / dc.nbands) / (ik + 1);
+            wg(ik, ib) = (ib < occupied && ib != 1) ? (2.0 - 2.0 * ib / dc.nbands) / (ik + 1) : 0.0;
         }
     }
     return wg;
+}
+
+// Conjugate that keeps the type of a real number.
+double conjugate(const double x)
+{
+    return x;
+}
+std::complex<double> conjugate(const std::complex<double>& x)
+{
+    return std::conj(x);
+}
+
+// The local block of sum_ib wg(ik, ib) C(:, ib) C(:, ib)^H over all bands.
+template <typename T>
+std::vector<T> summed_dmk(const Parallel_Orbitals& pv, const DmCase& dc, const ModuleBase::matrix& wg, const int ik)
+{
+    const int nrow = pv.para_2d().nrloc();
+    const int ncol = pv.para_2d().ncloc();
+    std::vector<T> dmk(static_cast<std::size_t>(nrow) * ncol, T(0.0));
+    for (int ib = 0; ib < dc.nbands; ++ib)
+    {
+        for (int jl = 0; jl < ncol; ++jl)
+        {
+            const T right = wg(ik, ib) * conjugate(wfc_value<T>(ik, ib, pv.para_2d().icglb(jl)));
+            for (int il = 0; il < nrow; ++il)
+            {
+                dmk[static_cast<std::size_t>(jl) * nrow + il] += wfc_value<T>(ik, ib, pv.para_2d().irglb(il)) * right;
+            }
+        }
+    }
+    return dmk;
 }
 
 // Fills every k-point block with a finite nonzero value, so that the test
@@ -219,7 +262,18 @@ void check_case(const DmCase& dc,
     const ModuleBase::matrix wg = make_wg(dc);
     const std::vector<TK> wfc_before = all_values(wfc);
 
+    fill_dm(ref, dc.nk, size);
     module_dm::dm_from_psi(&pv, wg, wfc, ref);
+    double error = 0.0;
+    for (int ik = 0; ik < dc.nk; ++ik)
+    {
+        const std::vector<TK> expected = summed_dmk<TK>(pv, dc, wg, ik);
+        for (int i = 0; i < size; ++i)
+        {
+            error = std::max(error, std::abs(ref.get_dmk_ptr(ik)[i] - expected[i]));
+        }
+    }
+    EXPECT_LT(error, 1e-12 * dc.nbands);
 
     ModuleBase::DdlaContext ddla;
     ddla.bind(pv.para_2d(), gpu);
