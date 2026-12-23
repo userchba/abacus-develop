@@ -16,6 +16,7 @@
 
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace hsolver
 {
@@ -57,6 +58,43 @@ void configure_gpu(elpa_t, const int)
     throw std::runtime_error("DiagoElpaNative: no compatible ELPA GPU backend in this build");
 }
 #endif
+
+// An ELPA object that solves on the GPU, and the layout it was set up for.
+struct GpuHandle
+{
+    MPI_Comm comm; // a duplicate, because k-point pools free theirs after every SCF step
+    std::vector<int> layout;
+    elpa_t handle;
+};
+
+// elpa_setup_gpu() creates NCCL/RCCL communicators that elpa_deallocate() never
+// destroys (ELPA 2026.02.001). With one object per solve, a Hygon DCU lost about
+// 250 MiB in every solve. One object per layout is therefore kept until the
+// program ends; a destructor would run after MPI_Finalize().
+std::vector<GpuHandle> gpu_handles;
+
+// The kept object for this communicator and layout, or nullptr. Collective over
+// comm: the kept objects of one process group have the same order on all its
+// processes, and an object is used only if the layout matches on each of them.
+elpa_t find_gpu_handle(const MPI_Comm comm, const std::vector<int>& layout)
+{
+    for (const GpuHandle& kept: gpu_handles)
+    {
+        int relation = MPI_UNEQUAL;
+        MPI_Comm_compare(comm, kept.comm, &relation);
+        if (relation != MPI_IDENT && relation != MPI_CONGRUENT)
+        {
+            continue;
+        }
+        int same_layout = (kept.layout == layout) ? 1 : 0;
+        MPI_Allreduce(MPI_IN_PLACE, &same_layout, 1, MPI_INT, MPI_MIN, comm);
+        if (same_layout)
+        {
+            return kept.handle;
+        }
+    }
+    return nullptr;
+}
 } // namespace
 
 template <typename T>
@@ -174,7 +212,6 @@ void DiagoElpaNative<T>::diag_pool(ModuleBase::MatrixBlock<T>& h_mat,
 
     // elpa_init(20210430);
     int success = 0;
-    elpa_t handle = elpa_allocate(&success);
 #ifdef _OPENMP
     // Threaded BLAS also reads the calling task's OpenMP limit. Small local
     // blocks may scale poorly with the much larger team used for integrals.
@@ -194,28 +231,49 @@ void DiagoElpaNative<T>::diag_pool(ModuleBase::MatrixBlock<T>& h_mat,
 #else
     int num_threads = 1;
 #endif
-    elpa_set(handle, "omp_threads", num_threads, &success);
-    elpa_set(handle, "na", (int)nFull, &success);
-    elpa_set(handle, "nev", (int)nev, &success);
-    elpa_set(handle, "local_nrows", (int)narows, &success);
-    elpa_set(handle, "local_ncols", (int)nacols, &success);
-    elpa_set(handle, "nblk", (int)nblk, &success);
-    elpa_set(handle, "mpi_comm_parent", (int)(MPI_Comm_c2f(comm)), &success);
-    elpa_set(handle, "process_row", (int)myprow, &success);
-    elpa_set(handle, "process_col", (int)mypcol, &success);
-    elpa_set(handle, "blacs_context", (int)cblacs_ctxt, &success);
-    elpa_setup(handle);
-    elpa_set(handle, "solver", ELPA_SOLVER_1STAGE, &success);
-    // Older ELPA Cannon kernels divide by the local eigenvector column count.
-    // Choose the ScaLAPACK path on every rank if any process column is empty.
-    if (nev <= (npcols - 1) * nblk)
+    const std::vector<int> layout
+        = {nFull, nev, nblk, narows, nacols, nprows, npcols, myprow, mypcol, num_threads};
+    elpa_t handle = accelerate ? find_gpu_handle(comm, layout) : nullptr;
+    if (handle != nullptr)
     {
-        elpa_set(handle, "cannon_for_generalized", 0, &success);
+        // The same process grid may have a new BLACS context.
+        elpa_set(handle, "blacs_context", (int)cblacs_ctxt, &success);
+        if (success != ELPA_OK)
+        {
+            throw std::runtime_error("DiagoElpaNative: ELPA rejected the BLACS context of a kept GPU object");
+        }
     }
-
-    if (accelerate)
+    else
     {
-        configure_gpu(handle, device_id);
+        MPI_Comm handle_comm = comm;
+        if (accelerate)
+        {
+            MPI_Comm_dup(comm, &handle_comm);
+        }
+        handle = elpa_allocate(&success);
+        elpa_set(handle, "omp_threads", num_threads, &success);
+        elpa_set(handle, "na", (int)nFull, &success);
+        elpa_set(handle, "nev", (int)nev, &success);
+        elpa_set(handle, "local_nrows", (int)narows, &success);
+        elpa_set(handle, "local_ncols", (int)nacols, &success);
+        elpa_set(handle, "nblk", (int)nblk, &success);
+        elpa_set(handle, "mpi_comm_parent", (int)(MPI_Comm_c2f(handle_comm)), &success);
+        elpa_set(handle, "process_row", (int)myprow, &success);
+        elpa_set(handle, "process_col", (int)mypcol, &success);
+        elpa_set(handle, "blacs_context", (int)cblacs_ctxt, &success);
+        elpa_setup(handle);
+        elpa_set(handle, "solver", ELPA_SOLVER_1STAGE, &success);
+        // Older ELPA Cannon kernels divide by the local eigenvector column count.
+        // Choose the ScaLAPACK path on every rank if any process column is empty.
+        if (nev <= (npcols - 1) * nblk)
+        {
+            elpa_set(handle, "cannon_for_generalized", 0, &success);
+        }
+        if (accelerate)
+        {
+            configure_gpu(handle, device_id);
+            gpu_handles.push_back({handle_comm, layout, handle});
+        }
     }
 
     elpa_generalized_eigenvectors(handle,
@@ -229,7 +287,10 @@ void DiagoElpaNative<T>::diag_pool(ModuleBase::MatrixBlock<T>& h_mat,
     {
         ModuleBase::WARNING_QUIT("DiagoElpaNative", "ELPA generalized eigensolver failed");
     }
-    elpa_deallocate(handle, &success);
+    if (!accelerate)
+    {
+        elpa_deallocate(handle, &success);
+    }
     elpa_uninit(&success);
 
     ModuleBase::timer::end("DiagoElpaNative", "elpa_solve");

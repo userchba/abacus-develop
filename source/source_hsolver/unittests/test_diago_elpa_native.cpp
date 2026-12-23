@@ -18,6 +18,7 @@
 #endif
 
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <complex>
 #include <stdexcept>
 #include <string>
@@ -213,9 +214,7 @@ class DiagoElpaNativeAmdGpuTest : public ::testing::Test
         GTEST_SKIP() << "Native AMD GPU ELPA coverage requires Linux, AMD GPU ELPA and API >= 20241103.";
 #else
         base_device::DeviceContext::instance().init();
-        elpa_gpu_option_calls = 0;
-        elpa_gpu_device_calls = 0;
-        elpa_gpu_setup_calls = 0;
+        // The counters cover all tests: a layout of an earlier test needs no new setup.
         observe_elpa_gpu = true;
 #endif
     }
@@ -247,6 +246,49 @@ TEST_F(DiagoElpaNativeAmdGpuTest, MatchesLapack)
         EXPECT_TRUE(dp.compare_eigen(out_info)) << out_info.str();
     }
 }
+
+#if defined(__linux__) && ELPA_API_VERSION >= 20241103 && ELPA_WITH_AMD_GPU_VERSION && !ELPA_WITH_NVIDIA_GPU_VERSION
+// ELPA does not return the device memory of its GPU communicators, so solves
+// with the same layout must share one setup.
+TEST_F(DiagoElpaNativeAmdGpuTest, SetsUpOncePerLayout)
+{
+    DiagoPrepare<std::complex<double>> dp(0, 0, 2, 0, "genelpa", "H-KPoints-Si2.dat", "S-KPoints-Si2.dat");
+    ASSERT_TRUE(dp.produce_HS());
+    dp.diago_native_with_poisoned_lower(true);
+    const int setup_calls = elpa_gpu_setup_calls;
+
+    // A k-point pool has a new communicator and a new BLACS grid in every SCF step.
+    for (int step = 0; step < 3; ++step)
+    {
+        MPI_Comm pool;
+        MPI_Comm_dup(MPI_COMM_WORLD, &pool);
+        dp.pb2d();
+        dp.distribute_data();
+        dp.hmtest.h_local = dp.h_local;
+        dp.hmtest.s_local = dp.s_local;
+        ModuleBase::MatrixBlock<std::complex<double>> h_mat;
+        ModuleBase::MatrixBlock<std::complex<double>> s_mat;
+        dp.hmtest.matrix(h_mat, s_mat);
+        std::fill(dp.e_solver.begin(), dp.e_solver.end(), 0.0);
+        hsolver::DiagoElpaNative<std::complex<double>> solver(dp.nlocal, dp.nbands, true);
+        solver.diag_pool(h_mat, s_mat, dp.psi, dp.e_solver.data(), pool);
+        MPI_Comm_free(&pool);
+    }
+    EXPECT_EQ(elpa_gpu_setup_calls, setup_calls);
+    if (dp.myrank == 0)
+    {
+        dp.diago_lapack();
+        std::stringstream out_info;
+        EXPECT_TRUE(dp.compare_eigen(out_info)) << out_info.str();
+    }
+
+    // Another block size is another layout.
+    DiagoPrepare<std::complex<double>> other(0, 0, 3, 0, "genelpa", "H-KPoints-Si2.dat", "S-KPoints-Si2.dat");
+    ASSERT_TRUE(other.produce_HS());
+    other.diago_native_with_poisoned_lower(true);
+    EXPECT_EQ(elpa_gpu_setup_calls, setup_calls + 1);
+}
+#endif
 
 TEST_F(DiagoElpaNativeAmdGpuTest, RealMatchesLapack)
 {
