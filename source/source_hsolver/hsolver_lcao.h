@@ -97,6 +97,8 @@ class HSolverLCAO
 
     /// LibDDLA handle owned by the caller for ks_solver ddla, kept across solves
     /// on the grid of ParaV; nullptr makes each solve bind a handle of its own.
+    /// ks_solver elpa on GPUs forms the density matrix of a large basis on it,
+    /// and uses ScaLAPACK with nullptr.
     ModuleBase::DdlaContext* const ddla_context;
 
     /// Factors of S(k) and eigenvectors kept in the memory of ddla_context

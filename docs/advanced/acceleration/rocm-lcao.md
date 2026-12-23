@@ -26,6 +26,13 @@ export ABACUS_ELPA_CPU=1   # native ELPA on the CPU
   the CPU in a build with AMD GPU ELPA. Grid integration and GDLA exchange
   can still use the GPU. Compare this setting with GPU diagonalization for
   the actual matrix size and MPI pool layout.
+* With LibDDLA (`-DENABLE_DDLA=ON`), `ks_solver elpa` also forms the density
+  matrix D(k) on the GPUs for 2500 or more orbitals. This needs one GPU per
+  MPI process and is not used together with `ABACUS_HIP_FOLD=1`. The LibDDLA
+  handle stays for the whole run, takes some device memory (0.4 GiB per GPU
+  for 6336 orbitals on 16 DCUs), and also serves the other distributed products
+  that `ks_solver ddla` runs on it, such as those for forces and DFT+U.
+  With fewer orbitals or shared GPUs, ScaLAPACK forms D(k).
 * With OpenMP, `ABACUS_ELPA_THREADS` optionally limits the native ELPA
   solve and BLAS calls that honor the OpenMP team size. For example, try
   `ABACUS_ELPA_THREADS=4` when local blocks are small. The calling thread

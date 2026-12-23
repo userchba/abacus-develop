@@ -19,6 +19,12 @@ class DdlaContext
     //! Release the handle; collective over the bound grid.
     ~DdlaContext();
 
+    //! Whether bind() can give every MPI process a GPU handle: LibDDLA has a
+    //! GPU backend and no two processes share a GPU, see bind(). For callers
+    //! that can also run without LibDDLA. Collective over MPI_COMM_WORLD; needs
+    //! device gpu, which binds the GPUs of ABACUS.
+    static bool gpu_available();
+
     DdlaContext(const DdlaContext&) = delete;
     DdlaContext& operator=(const DdlaContext&) = delete;
 

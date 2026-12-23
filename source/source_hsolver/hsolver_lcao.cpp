@@ -33,10 +33,34 @@
 #include "dm_cusolver.h"
 #endif
 
+#if defined(__CUDA) || defined(__ROCM)
+#include "source_hamilt/module_hcontainer/hcontainer_fold.h"
+#endif
+
 #include <iostream>
 
 namespace hsolver
 {
+
+#ifdef __DDLA
+namespace
+{
+// Smallest basis for which ks_solver elpa on GPUs forms the density matrix with
+// LibDDLA. On 4 and 16 Hygon DCUs the GPU product was faster than ScaLAPACK from
+// 2500 orbitals on (9% occupied bands), but slower on 16 DCUs with 1500.
+const int ddla_dm_min_nlocal = 2500;
+
+// ABACUS_GPU_FOLD=1 forms the density matrix of all k points in one batch.
+bool dm_in_k_batch()
+{
+#if defined(__CUDA) || defined(__ROCM)
+    return hamilt::gpu_fold_enabled();
+#else
+    return false;
+#endif
+}
+} // namespace
+#endif
 
 template <typename TK>
 void HSolverLCAO<TK>::solve(HSMatrix<TK>& hs,
@@ -149,9 +173,15 @@ void HSolverLCAO<TK>::solve(HSMatrix<TK>& hs,
 
             elecstate::calEBand(pes->ekb, pes->wg, pes->f_en);
             // ks_solver ddla: the density matrix on the handle of the solve, now on
-            // the grid of psi (after kpar pools too); ScaLAPACK otherwise.
+            // the grid of psi (after kpar pools too). ks_solver elpa on GPUs uses the
+            // caller's handle for it when the basis is large; ScaLAPACK otherwise.
             const ModuleBase::DdlaContext* ddla_dm = nullptr;
 #ifdef __DDLA
+            if (this->method == "elpa" && this->use_gpu && this->ddla_context != nullptr
+                && this->nlocal >= ddla_dm_min_nlocal && !dm_in_k_batch() && ModuleBase::DdlaContext::gpu_available())
+            {
+                ddla = this->ddla_context;
+            }
             if (ddla != nullptr)
             {
                 ddla->bind(this->ParaV->para_2d(), this->use_gpu);

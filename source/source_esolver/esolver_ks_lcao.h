@@ -60,8 +60,9 @@ class ESolver_KS_LCAO : public ESolver_KS
     //! Optional solver-owned RT state passed to LCAO consumers.
     virtual TD_info *get_td_info() const { return nullptr; }
 
-    //! The LibDDLA handle of this run (ks_solver ddla or td_la_backend ddla),
-    //! bound to the grid of pv; nullptr when none is bound.
+    //! The LibDDLA handle of this run (ks_solver ddla, td_la_backend ddla, or
+    //! ks_solver elpa on GPUs with a large basis), bound to the grid of pv;
+    //! nullptr when none is bound.
     const ModuleBase::DdlaContext* bound_ddla() const;
 
     //! Prepare an ionic step using istep for both initialization and initial-state output.
@@ -120,9 +121,9 @@ class ESolver_KS_LCAO : public ESolver_KS
     //! Canonical global ordering and atom slices of the LCAO basis.
     std::unique_ptr<BasisFlattenedIndexing> basis_index_;
 #ifdef __DDLA
-    //! LibDDLA handle on the grid of pv, bound on first use by ks_solver ddla
-    //! or td_la_backend ddla and kept for the whole run. Declared after pv so
-    //! that it is released before pv.
+    //! LibDDLA handle on the grid of pv, bound on first use by ks_solver ddla,
+    //! td_la_backend ddla or the density matrix of ks_solver elpa on GPUs, and
+    //! kept for the whole run. Declared after pv so that it is released before pv.
     ModuleBase::DdlaContext ddla_ctx_;
 
     //! ks_solver ddla with kpar 1: the Cholesky factors of S(k) and the

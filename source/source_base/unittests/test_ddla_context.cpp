@@ -1,5 +1,6 @@
 #ifdef __DDLA
 
+#include "source_base/module_device/device.h"
 #include "source_base/module_external/ddla_context.h"
 #include "source_base/parallel_blkcyc.h"
 #include "source_base/module_external/scalapack_connector.h"
@@ -27,6 +28,8 @@
  *     - binding twice to the same BLACS grid keeps one handle;
  *     - release unbinds and a later bind creates a new handle;
  *     - a GPU handle is bound when LibDDLA has GPU support.
+ *   - DdlaContext::gpu_available
+ *     - false on every process unless each has a GPU of its own.
  *   - LibDDLA pgemm on the bound handle
  *     - matches ScaLAPACK pzgemm on ABACUS block-cyclic layouts, for
  *       op(A) = A and A^H, uneven block counts, and swapped grids.
@@ -117,6 +120,18 @@ TEST_F(DdlaContextTest, BindReusesHandleOnSameGrid)
 }
 
 #if DDLA_HAS_GPU
+TEST_F(DdlaContextTest, GpuAvailableNeedsOneGpuPerProcess)
+{
+    // ABACUS has not bound any GPU yet, as with device cpu.
+    EXPECT_FALSE(ModuleBase::DdlaContext::gpu_available());
+
+    base_device::DeviceContext& device = base_device::DeviceContext::instance();
+    device.init();
+    int without_gpu = (device.get_local_rank() < device.get_device_count()) ? 0 : 1;
+    Parallel_Reduce::reduce_max(without_gpu);
+    EXPECT_EQ(ModuleBase::DdlaContext::gpu_available(), without_gpu == 0);
+}
+
 TEST_F(DdlaContextTest, BindsGpuHandle)
 {
     Parallel_Blkcyclic dist;

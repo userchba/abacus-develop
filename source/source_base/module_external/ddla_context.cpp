@@ -4,6 +4,7 @@
 #include "source_base/parallel_blkcyc.h"
 #include "source_base/module_device/device.h"
 #include "source_base/parallel_device.h"
+#include "source_base/parallel_reduce.h"
 #include "source_base/timer.h"
 #include "source_base/tool_quit.h"
 
@@ -71,6 +72,15 @@ std::string gpu_moved_error()
 DdlaContext::~DdlaContext()
 {
     release();
+}
+
+bool DdlaContext::gpu_available()
+{
+    const base_device::DeviceContext& device = base_device::DeviceContext::instance();
+    const bool own_gpu = device.get_local_rank() < device.get_device_count();
+    int missing = (own_gpu && ddla::ddlaBackendAvailable(ddla::DdlaBackend::GPU)) ? 0 : 1;
+    Parallel_Reduce::reduce_max(missing);
+    return missing == 0;
 }
 
 void DdlaContext::bind(const Parallel_Blkcyclic& dist, const bool use_gpu)
