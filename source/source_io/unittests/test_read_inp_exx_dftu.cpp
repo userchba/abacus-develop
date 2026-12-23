@@ -94,6 +94,47 @@ TEST(GdlaExxInput, HseDerivatives)
 #endif
 }
 
+TEST(ExxRealNumberInput, DefaultFollowsTheDensityMatrix)
+{
+    ModuleIO::ReadInput reader(0);
+    Parameter param;
+    Input_para &input = TestParameters::input(param);
+    using Items = std::vector<std::pair<std::string, ModuleIO::Input_Item>>;
+    Items items = reader.get_input_lists();
+    Items::iterator it = std::find_if(
+        items.begin(), items.end(),
+        [](const Items::value_type &entry) { return entry.first == "exx_real_number"; });
+    ASSERT_NE(it, items.end());
+    const ModuleIO::Input_Item &item = it->second;
+    struct Case
+    {
+        std::string solver;
+        int nspin;
+        bool gamma_only;
+        std::string expected;
+    };
+    const std::vector<Case> cases = {
+        {"ksdft", 1, false, "1"}, {"ksdft", 2, false, "1"}, {"ksdft", 4, false, "0"},
+        {"ksdft", 1, true, "1"},  {"tddft", 1, false, "0"}, {"tddft", 2, false, "0"},
+        {"ks-lr", 1, false, "0"}, {"lr", 2, false, "0"},    {"ks-lr", 1, true, "1"},
+    };
+    for (const Case &entry : cases)
+    {
+        SCOPED_TRACE(entry.solver + " nspin " + std::to_string(entry.nspin));
+        input.esolver_type = entry.solver;
+        input.nspin = entry.nspin;
+        input.gamma_only = entry.gamma_only;
+        input.exx_real_number = "default";
+        item.reset_value(item, param);
+        EXPECT_EQ(input.exx_real_number, entry.expected);
+        // An explicit value is kept.
+        const std::string opposite = entry.expected == "1" ? "0" : "1";
+        input.exx_real_number = opposite;
+        item.reset_value(item, param);
+        EXPECT_EQ(input.exx_real_number, opposite);
+    }
+}
+
 TEST(DeviceExxInput, SelectionAndValidation)
 {
     ModuleIO::ReadInput readinput(0);

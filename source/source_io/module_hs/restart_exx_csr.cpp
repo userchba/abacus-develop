@@ -18,6 +18,7 @@
 #include <iomanip>
 #include <map>
 #include <sstream>
+#include <type_traits>
 
 namespace ModuleIO
 {
@@ -50,6 +51,7 @@ namespace ModuleIO
             // csrFileReader would silently parse only the first frame, so stop
             // here and tell the user how to produce a readable restart file.
             int frame_count = 0;
+            bool complex_values = false;
             {
                 std::ifstream frame_stream(path);
                 std::string frame_line;
@@ -59,7 +61,14 @@ namespace ModuleIO
                     {
                         ++frame_count;
                     }
+                    const std::size_t begin = frame_line.find_first_not_of(" \t");
+                    complex_values = complex_values || (begin != std::string::npos && frame_line[begin] == '(');
                 }
+            }
+            if (complex_values && std::is_same<Tdata, double>::value)
+            {
+                const std::string message = path + " stores complex values; set exx_real_number 0 to read it.";
+                ModuleBase::WARNING_QUIT("read_Hexxs_csr", message);
             }
             if (frame_count > 1)
             {

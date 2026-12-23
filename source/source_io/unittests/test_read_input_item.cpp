@@ -2376,18 +2376,6 @@ TEST_F(InputTest, Item_test2)
         output = testing::internal::GetCapturedStdout();
         EXPECT_THAT(output, testing::HasSubstr("NOTICE"));
     }
-    { // exx_real_number
-        std::vector<std::pair<std::string, ModuleIO::Input_Item>>::iterator it = find_label("exx_real_number", readinput.input_lists);
-        TestParameters::input(param).exx_real_number = "default";
-        TestParameters::input(param).gamma_only = true;
-        it->second.reset_value(it->second, param);
-        EXPECT_EQ(TestParameters::input(param).exx_real_number, "1");
-
-        TestParameters::input(param).exx_real_number = "default";
-        TestParameters::input(param).gamma_only = false;
-        it->second.reset_value(it->second, param);
-        EXPECT_EQ(TestParameters::input(param).exx_real_number, "0");
-    }
     { // exx_singluarity_correction
         std::vector<std::pair<std::string, ModuleIO::Input_Item>>::iterator it = find_label("exx_singularity_correction", readinput.input_lists);
         TestParameters::input(param).basis_type = "lcao";

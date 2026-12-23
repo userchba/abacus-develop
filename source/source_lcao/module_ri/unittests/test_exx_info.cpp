@@ -63,6 +63,36 @@ TEST(ExxInfo, PreservesRealRiForOtherGaugesAndGroundState)
     EXPECT_FALSE(info.info_ri.unfold_hybrid_images);
 }
 
+TEST(ExxInfo, RejectsRealExchangeForSpinors)
+{
+    Input_para input = hse_input();
+    input.esolver_type = "ksdft";
+    input.nspin = 4;
+    Exx_Info info;
+    try
+    {
+        init_exx_info(info, input);
+        FAIL() << "A spinor density matrix cannot be stored as real numbers";
+    }
+    catch (const std::invalid_argument& error)
+    {
+        EXPECT_STREQ(error.what(), "nspin=4 (SOC or noncollinear) EXX requires exx_real_number=0");
+    }
+    input.exx_real_number = "0";
+    EXPECT_NO_THROW(init_exx_info(info, input));
+    EXPECT_FALSE(info.info_ri.real_number);
+
+    // LibRPA export with a semilocal functional computes no EXX potential.
+    input.exx_real_number = "1";
+    input.dft_functional = "pbe";
+    input.rpa = true;
+    input.exx_erfc_alpha.clear();
+    input.exx_erfc_omega.clear();
+    Exx_Info rpa_info;
+    EXPECT_NO_THROW(init_exx_info(rpa_info, input));
+    EXPECT_TRUE(rpa_info.info_ri.real_number);
+}
+
 TEST(ExxInfo, RejectsUnsupportedHybridImageKPointPools)
 {
     Input_para input = hse_input();

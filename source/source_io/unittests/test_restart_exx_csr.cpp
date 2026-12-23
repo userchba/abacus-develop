@@ -12,6 +12,7 @@
 
 #include <complex>
 #include <cstdio>
+#include <fstream>
 #include <map>
 #include <string>
 #include <vector>
@@ -163,6 +164,19 @@ TEST(RestartExxCsr, CalculateRITensorSparseDropsBelowThresholdEntries)
     EXPECT_EQ(block.at(1).count(0), 0);
     EXPECT_EQ(block.at(1).count(1), 1);
     EXPECT_EQ(block.at(1).at(1), -2.0);
+}
+
+/// A real reader must name exx_real_number when the file holds complex values.
+TEST(RestartExxCsr, RealReaderRejectsComplexFile)
+{
+    std::ofstream(testing::TempDir() + "hrs1_exx.csr") << "Ionic_Step 1\n (1.0,0.0) (2.0,0.0)\n";
+    std::vector<std::map<int, std::map<ModuleIO::TAC, RI::Tensor<double>>>> Hexxs;
+    UnitCell ucell;
+    double eexx = 0.0;
+    testing::internal::CaptureStdout();
+    EXPECT_EXIT(ModuleIO::read_Hexxs_csr(testing::TempDir(), ucell, 1, 2, Hexxs, eexx), ::testing::ExitedWithCode(1), "");
+    const std::string output = testing::internal::GetCapturedStdout();
+    EXPECT_NE(output.find("set exx_real_number 0"), std::string::npos) << output;
 }
 
 /// Non-collinear Hexxs carries four spin components. Ownership must be decided
