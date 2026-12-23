@@ -139,16 +139,18 @@ int RI_2D_Comm::get_iwt(const UnitCell& ucell,
 
 namespace RI_2D_Comm
 {
+template <typename Tdata>
 static bool exx_k2r_fft(const UnitCell& ucell, const ExxK2R::Mesh& mesh,
                         const std::vector<std::size_t>& order,
                         const std::vector<const std::vector<ExxK2R::Complex>*>& matrices,
-                        const Parallel_Blkcyclic& pv, int nspin, ComplexBlocks& result)
+                        const Parallel_Blkcyclic& pv, int nspin,
+                        std::vector<std::map<TA, std::map<TAC, RI::Tensor<Tdata>>>>& result)
 {
     ModuleBase::timer::start("RI_2D_Comm", "exx_k2r_fft");
     const auto cells = RI_Util::get_Born_von_Karmen_cells(mesh);
     using Group = std::tuple<int, int, int>;
-    std::map<Group, std::vector<ExxK2R::Complex*>> groups;
-    std::vector<ExxK2R::Output> targets;
+    std::map<Group, std::vector<Tdata*>> groups;
+    std::vector<ExxK2R::Output<Tdata>> targets;
     targets.reserve(pv.size());
     result.resize(nspin);
     for (int col = 0; col < pv.ncloc(); ++col)
@@ -175,7 +177,7 @@ static bool exx_k2r_fft(const UnitCell& ucell, const ExxK2R::Mesh& mesh,
                 for (const auto& cell : cells)
                 {
                     auto& block = result[spin][a][{b, cell}];
-                    block = RI::Tensor<ExxK2R::Complex>({na, nb});
+                    block = RI::Tensor<Tdata>({na, nb});
                     images.push_back(block.ptr());
                 }
             }
@@ -189,10 +191,11 @@ static bool exx_k2r_fft(const UnitCell& ucell, const ExxK2R::Mesh& mesh,
 }
 }
 
+template <typename Tdata>
 bool RI_2D_Comm::try_exx_fft(const UnitCell& ucell, const K_Vectors& kv,
                              const std::vector<const std::vector<std::complex<double>>*>& matrices,
                              const Parallel_Blkcyclic& pv, int nspin, bool spgsym, bool column_major,
-                             ComplexBlocks& result)
+                             std::vector<std::map<TA, std::map<TAC, RI::Tensor<Tdata>>>>& result)
 {
     if ((nspin != 1 && nspin != 4) || !column_major || matrices.size() < 2)
     {
@@ -234,3 +237,12 @@ bool RI_2D_Comm::try_exx_fft(const UnitCell& ucell, const K_Vectors& kv,
     }
     return exx_k2r_fft(ucell, mesh, order, matrices, pv, nspin, result);
 }
+
+template bool RI_2D_Comm::try_exx_fft<double>(
+    const UnitCell&, const K_Vectors&, const std::vector<const std::vector<std::complex<double>>*>&,
+    const Parallel_Blkcyclic&, int, bool, bool,
+    std::vector<std::map<TA, std::map<TAC, RI::Tensor<double>>>>&);
+template bool RI_2D_Comm::try_exx_fft<std::complex<double>>(
+    const UnitCell&, const K_Vectors&, const std::vector<const std::vector<std::complex<double>>*>&,
+    const Parallel_Blkcyclic&, int, bool, bool,
+    std::vector<std::map<TA, std::map<TAC, RI::Tensor<std::complex<double>>>>>&);
