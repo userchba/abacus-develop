@@ -1,5 +1,6 @@
 #include "hs_dense_io.h"
 
+#include "source_base/module_out/parallel_text.h"
 #include "source_base/parallel_comm.h"
 #include "source_base/parallel_reduce.h"
 #include "source_base/timer.h"
@@ -187,21 +188,16 @@ void ModuleIO::save_mat(const int istep,
 
             if (drank == 0)
             {
-                out_matrix << "Row " << i+1 << std::endl;
-                size_t count = 0;
-                for (int j = (tri ? i : 0); j < dim; j++)
-                {
-                    out_matrix << " " << line[tri ? j - i : j];
-                    ++count;
-                    if(count%8==0)
+                out_matrix << "Row " << i + 1 << '\n';
+                ModuleIO::write_text(out_matrix, line.size(), [&line, precision](const std::size_t j, std::string& text) {
+                    text += ' ';
+                    ModuleIO::append_number(text, line[j], precision);
+                    if (j % 8 == 7 && j + 1 != line.size())
                     {
-                        if(j!=dim-1)
-                        {
-                            out_matrix << std::endl;
-                        }
+                        text += '\n';
                     }
-                }
-                out_matrix << std::endl;
+                });
+                out_matrix << '\n';
             }
         }
 

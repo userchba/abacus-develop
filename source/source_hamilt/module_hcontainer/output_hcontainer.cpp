@@ -2,6 +2,8 @@
 
 #include "source_base/module_out/sparse_matrix.h"
 
+#include <algorithm>
+#include <cmath>
 #include <fstream>
 
 namespace hamilt
@@ -144,11 +146,8 @@ void Output_HContainer<T>::write_single_R(int rx, int ry, int rz)
     }
     this->_hcontainer->fix_R(rx, ry, rz);
 
-    ModuleIO::SparseMatrix<T> sparse_matrix =
-        ModuleIO::SparseMatrix<T>(_hcontainer->get_nbasis(), _hcontainer->get_nbasis());
     assert(_hcontainer->get_nbasis() > 0);
-
-    sparse_matrix.setSparseThreshold(this->_sparse_threshold);
+    std::vector<ModuleIO::SparseElement<T>> elements;
 
     // For the flattened layout the atom-pair window is given in local
     // block-cyclic coordinates; translate each local index to its global
@@ -178,16 +177,25 @@ void Output_HContainer<T>::write_single_R(int rx, int ry, int rz)
             for (int icol = 0; icol < col_size; ++icol)
             {
                 const int g_col = flattened ? dist->icglb(col_begin + icol) : (col_begin + icol);
-                sparse_matrix.insert(g_row, g_col, *tmp_data * this->_value_scale);
+                const T value = *tmp_data * this->_value_scale;
+                if (std::abs(value) > this->_sparse_threshold)
+                {
+                    elements.push_back({g_row, g_col, value});
+                }
                 tmp_data++;
             }
         }
     }
 
-    if (sparse_matrix.getNNZ() != 0)
+    if (!elements.empty())
     {
-        _ofs << " " << rx << " " << ry << " " << rz << " " << sparse_matrix.getNNZ() << std::endl;
-        sparse_matrix.printToCSR(_ofs, _precision);
+        std::sort(elements.begin(),
+                  elements.end(),
+                  [](const ModuleIO::SparseElement<T>& a, const ModuleIO::SparseElement<T>& b) {
+                      return a.row != b.row ? a.row < b.row : a.col < b.col;
+                  });
+        _ofs << " " << rx << " " << ry << " " << rz << " " << elements.size() << std::endl;
+        ModuleIO::print_csr(_ofs, _hcontainer->get_nbasis(), elements, _precision);
     }
     else
     {
