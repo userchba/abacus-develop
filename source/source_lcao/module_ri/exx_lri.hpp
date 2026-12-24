@@ -3614,11 +3614,15 @@ void Exx_LRI<Tdata>::cal_exx_stress(const double& omega, const double& lat0)
         return;
     }
 	const bool use_afm_stress = this->afm_spin_flip_.valid && this->runtime.nspin == 2;
+	// Opt-in only: dMRs[i][j] = (dM/dr_i) * R_j is screened independently per component,
+	// so raw sigma_ij != sigma_ji under non-zero exx_{c,v}_grad_r_threshold.
+	const char* sym_stress_env = std::getenv("ABACUS_EXX_STRESS_SYMMETRIC");
+	const bool symmetric_stress = sym_stress_env && std::string(sym_stress_env) == "1";
 	for(int is=0; is<this->runtime.nspin; ++is)
 	{
 #ifdef __GDLA
         if (this->gdla_ && this->gdla_->periodic_derivatives())
-            this->exx_lri.stress = this->gdla_->periodic_stress(is, this->info.dm_threshold);
+            this->exx_lri.stress = this->gdla_->periodic_stress(is, this->info.dm_threshold, symmetric_stress);
         else
 #endif
             this->exx_lri.cal_stress({"","",std::to_string(is),"",""});

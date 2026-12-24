@@ -43,7 +43,7 @@ class GdlaExchange
     void set_strain(const Strain& data, bool coulomb, double threshold);
     void save_density(const std::string& spin, const Blocks& density);
     Forces periodic_force(int spin, double threshold);
-    RI::Tensor<T> periodic_stress(int spin, double threshold);
+    RI::Tensor<T> periodic_stress(int spin, double threshold, bool symmetric = false);
     bool gamma_pairs() const { return bool(gamma_); }
     void set_Vs(const Blocks& v, double threshold);
     void set_Cs(const Blocks& c, double threshold);
