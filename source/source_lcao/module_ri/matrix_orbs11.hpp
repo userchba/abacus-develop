@@ -30,25 +30,33 @@ RI::Tensor<Tdata> Matrix_Orbs11::cal_overlap_matrix(
         default:	throw std::invalid_argument(std::string(__FILE__)+" line "+std::to_string(__LINE__));
     }
 
+    // All radial pairs of the two atoms share the angular factors.
+    static thread_local Center2_Orb::Orb11::Displacement displacement;
+    static thread_local std::vector<double> overlaps;
+    displacement.set(tauA*lat0, tauB*lat0);
     for( const auto &co3 : center2_orb11_s.at(TA).at(TB) )
     {
         const int LA = co3.first;
         for( const auto &co4 : co3.second )
         {
             const size_t NA = co4.first;
-            for( size_t MA=0; MA!=2*LA+1; ++MA )
+            const auto &index_MA = index_A[TA][LA][NA];
+            for( const auto &co5 : co4.second )
             {
-                for( const auto &co5 : co4.second )
+                const int LB = co5.first;
+                const size_t count_B = 2*LB+1;
+                for( const auto &co6 : co5.second )
                 {
-                    const int LB = co5.first;
-                    for( const auto &co6 : co5.second )
+                    const auto &index_MB = index_B[TB][LB][co6.first];
+                    overlaps.resize((2*LA+1) * count_B);
+                    co6.second.cal_overlap(displacement, overlaps.data());
+                    for( size_t MA=0; MA!=2*LA+1; ++MA )
                     {
-                        const size_t NB = co6.first;
-                        for( size_t MB=0; MB!=2*LB+1; ++MB )
+                        for( size_t MB=0; MB!=count_B; ++MB )
                         {
-                            const Tdata overlap = co6.second.cal_overlap( tauA*lat0, tauB*lat0, MA, MB );
-                            const size_t iA = index_A[TA][LA][NA][MA];
-                            const size_t iB = index_B[TB][LB][NB][MB];
+                            const Tdata overlap = overlaps[MA*count_B+MB];
+                            const size_t iA = index_MA[MA];
+                            const size_t iB = index_MB[MB];
                             switch(matrix_order)
                             {
                                 case Matrix_Order::AB:	m(iA,iB) = overlap;		break;
@@ -94,17 +102,20 @@ std::array<RI::Tensor<Tdata>,3> Matrix_Orbs11::cal_grad_overlap_matrix(
         for( const auto &co4 : co3.second )
         {
             const size_t NA = co4.first;
-            for( size_t MA=0; MA!=2*LA+1; ++MA )
+            for( const auto &co5 : co4.second )
             {
-                for( const auto &co5 : co4.second )
+                const int LB = co5.first;
+                for( const auto &co6 : co5.second )
                 {
-                    const int LB = co5.first;
-                    for( const auto &co6 : co5.second )
+                    const size_t NB = co6.first;
+                    const std::vector<ModuleBase::Vector3<double>> gradients
+                        = co6.second.cal_grad_overlap(tauA*lat0, tauB*lat0);
+                    for( size_t MA=0; MA!=2*LA+1; ++MA )
                     {
-                        const size_t NB = co6.first;
                         for( size_t MB=0; MB!=2*LB+1; ++MB )
                         {
-                            const std::array<double,3> grad_overlap = RI_Util::Vector3_to_array3(co6.second.cal_grad_overlap( tauA*lat0, tauB*lat0, MA, MB ));
+                            const std::array<double,3> grad_overlap
+                                = RI_Util::Vector3_to_array3(gradients[MA*(2*LB+1)+MB]);
                             const size_t iA = index_A[TA][LA][NA][MA];
                             const size_t iB = index_B[TB][LB][NB][MB];
                             for(size_t i=0; i<m.size(); ++i)

@@ -28,6 +28,17 @@ class PosOpCalc
                                            int T2, int L2, int m2, int N2) const;
 
     /**
+     * @brief The same elements for all magnetic components of two radial functions,
+     *        stored as values[m1 * (2 * L2 + 1) + m2]. The displacement is that
+     *        of the second center from the first center at R1.
+     */
+    void pos_matrix(const ModuleBase::Vector3<double>& R1,
+                    int T1, int L1, int N1,
+                    Center2_Orb::Orb11::Displacement& displacement,
+                    int T2, int L2, int N2,
+                    std::vector<ModuleBase::Vector3<double>>& values) const;
+
+    /**
      * @brief Electric-field coupling term <phi_mu | r_hat | grad phi_nu> * Efield.
      */
     ModuleBase::Vector3<double> pos_grad_matrix(const ModuleBase::Vector3<double>& R1,

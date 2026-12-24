@@ -11,7 +11,9 @@
 #include "source_cell/module_neighbor/sltk_grid_driver.h"
 
 #include <cstdio>
+#include <functional>
 #include <sstream>
+#include <vector>
 
 PosOpWriter::PosOpWriter(const PosOpBasis& basis,
                          const PosOpCalc& calc,
@@ -60,9 +62,35 @@ void PosOpWriter::out_lat_r(const UnitCell& ucell,
         }
     }
 
+    // Radial functions with the local rows or columns of their orbitals.
+    struct Shell
+    {
+        int it, ia, iL, iN;
+        int first; // orbital with m = 0, without spin
+        std::vector<int> local;
+    };
+    const auto local_shells = [this, npol](const int count, const std::function<int(int)>& global) {
+        std::vector<Shell> shells;
+        for (int i = 0; i < count; ++i)
+        {
+            const int iw = global(i);
+            const int orbital = iw / npol;
+            const int first = orbital - basis_.get_iw2im(orbital);
+            if (shells.empty() || shells.back().first != first)
+            {
+                shells.push_back({basis_.get_iw2it(orbital), basis_.get_iw2ia(orbital), basis_.get_iw2iL(orbital),
+                                  basis_.get_iw2iN(orbital), first, {}});
+            }
+            shells.back().local.push_back(iw);
+        }
+        return shells;
+    };
+    const std::vector<Shell> row_shells
+        = local_shells(layout_.nrloc(), [this](const int i) { return layout_.irglb(i); });
+    const std::vector<Shell> col_shells
+        = local_shells(layout_.ncloc(), [this](const int i) { return layout_.icglb(i); });
+
     // calculate rR matrix
-    ModuleBase::Vector3<double> origin_point(0.0, 0.0, 0.0);
-    double factor = sqrt(ModuleBase::FOUR_PI / 3.0);
     int output_R_number = 0;
     ModuleIO::SparseWriteOptions lat_r_options;
     lat_r_options.threshold = sparse_threshold;
@@ -106,62 +134,54 @@ void PosOpWriter::out_lat_r(const UnitCell& ucell,
 
         ModuleBase::Vector3<double> R_car = ModuleBase::Vector3<double>(dRx, dRy, dRz) * ucell.latvec;
 
-        int ir, ic;
-        for (int iw1 = 0; iw1 < nlocal; iw1++)
+        for (int direction = 0; direction < 3; ++direction)
         {
-            ir = layout_.irloc(iw1);
-            if (ir >= 0)
+            for (int irow = 0; irow < layout_.nrloc(); ++irow)
             {
-                for (int iw2 = 0; iw2 < nlocal; iw2++)
+                psi_r_psi_sparse[direction][layout_.irglb(irow)];
+            }
+        }
+#ifdef _OPENMP
+#pragma omp parallel
+#endif
+        {
+            Center2_Orb::Orb11::Displacement displacement;
+            std::vector<ModuleBase::Vector3<double>> values;
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic)
+#endif
+            for (int ishell1 = 0; ishell1 < static_cast<int>(row_shells.size()); ++ishell1)
+            {
+                const Shell& shell1 = row_shells[ishell1];
+                const ModuleBase::Vector3<double> tau1 = ucell.atoms[shell1.it].tau[shell1.ia] * ucell.lat0;
+                for (std::size_t ishell2 = 0; ishell2 < col_shells.size(); ++ishell2)
                 {
-                    ic = layout_.icloc(iw2);
-                    if (ic >= 0)
+                    const Shell& shell2 = col_shells[ishell2];
+                    if (ishell2 == 0 || shell2.it != col_shells[ishell2 - 1].it
+                        || shell2.ia != col_shells[ishell2 - 1].ia)
                     {
-                        int orb_index_row = iw1 / npol;
-                        int orb_index_col = iw2 / npol;
-
-                        // The off-diagonal term in SOC calculaiton is zero, and the two diagonal terms are the same
-                        int new_index
-                            = iw1 - npol * orb_index_row + (iw2 - npol * orb_index_col) * npol;
-
-                        if (new_index == 0 || new_index == 3)
+                        // The second center is atom ia2 translated by the lattice vector R.
+                        displacement.set(tau1, (ucell.atoms[shell2.it].tau[shell2.ia] + R_car) * ucell.lat0);
+                    }
+                    calc_.pos_matrix(tau1, shell1.it, shell1.iL, shell1.iN,
+                                     displacement, shell2.it, shell2.iL, shell2.iN, values);
+                    for (const int iw1: shell1.local)
+                    {
+                        for (const int iw2: shell2.local)
                         {
-                            int it1 = basis_.get_iw2it(orb_index_row);
-                            int ia1 = basis_.get_iw2ia(orb_index_row);
-                            int iN1 = basis_.get_iw2iN(orb_index_row);
-                            int iL1 = basis_.get_iw2iL(orb_index_row);
-                            int im1 = basis_.get_iw2im(orb_index_row);
-
-                            int it2 = basis_.get_iw2it(orb_index_col);
-                            int ia2 = basis_.get_iw2ia(orb_index_col);
-                            int iN2 = basis_.get_iw2iN(orb_index_col);
-                            int iL2 = basis_.get_iw2iL(orb_index_col);
-                            int im2 = basis_.get_iw2im(orb_index_col);
-
-                            // PosOpCalc::pos_matrix expects absolute Cartesian positions
-                            // of both centers and computes the inter-center distance itself.
-                            // The second center is atom ia2 translated by the lattice vector R.
-                            ModuleBase::Vector3<double> tau1_car_ = ucell.atoms[it1].tau[ia1] * ucell.lat0;
-                            ModuleBase::Vector3<double> tau2_car_ = (ucell.atoms[it2].tau[ia2] + R_car) * ucell.lat0;
-
-                            ModuleBase::Vector3<double> temp_prp = calc_.pos_matrix(tau1_car_,
-                                                                                     it1, iL1, im1, iN1,
-                                                                                     tau2_car_,
-                                                                                     it2, iL2, im2, iN2);
-
-                            if (std::abs(temp_prp.x) > sparse_threshold)
+                            // The spin-off-diagonal terms are zero and the two diagonal ones are equal.
+                            if (iw1 % npol != iw2 % npol)
                             {
-                                psi_r_psi_sparse[0][iw1][iw2] = temp_prp.x;
+                                continue;
                             }
-
-                            if (std::abs(temp_prp.y) > sparse_threshold)
+                            const ModuleBase::Vector3<double>& value
+                                = values[(iw1 / npol - shell1.first) * (2 * shell2.iL + 1) + iw2 / npol - shell2.first];
+                            for (int direction = 0; direction < 3; ++direction)
                             {
-                                psi_r_psi_sparse[1][iw1][iw2] = temp_prp.y;
-                            }
-
-                            if (std::abs(temp_prp.z) > sparse_threshold)
-                            {
-                                psi_r_psi_sparse[2][iw1][iw2] = temp_prp.z;
+                                if (std::abs(value[direction]) > sparse_threshold)
+                                {
+                                    psi_r_psi_sparse[direction].at(iw1)[iw2] = value[direction];
+                                }
                             }
                         }
                     }

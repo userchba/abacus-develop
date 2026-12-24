@@ -7,6 +7,7 @@
 #include "lri_cv_tools.h"
 #include "ri_radial_batch.h"
 #include "exx_abfs_ctor_orbs.h"
+#include "gamma_coulomb.h"
 #include "ri_util.h"
 #include "source_basis/module_ao/elem_basis_idx_orb.h"
 #include "source_base/tool_title.h"
@@ -15,6 +16,8 @@
 #include <RI/global/Global_Func-1.h>
 #include <omp.h>
 #include <limits>
+#include <set>
+#include <vector>
 
 template<typename Tdata>
 LRI_CV<Tdata>::LRI_CV()
@@ -168,15 +171,24 @@ auto LRI_CV<Tdata>::cal_datas(
     ModuleBase::TITLE("LRI_CV","cal_datas");
     ModuleBase::timer::start("LRI_CV", "cal_datas");
 
+    // One task per neighbor. With "sum_images" one task adds up all images of
+    // an atom pair in the order of their cells and stores the sum for cell 0.
+    const bool sum_images = flags.count("sum_images") && flags.at("sum_images");
+    std::map<TAC, std::set<TC>> cells;
+    for (const TAC& neighbor: list_A1)
+    {
+        cells[sum_images ? TAC{neighbor.first, TC{}} : neighbor].insert(neighbor.second);
+    }
+    const std::vector<std::pair<TAC, std::set<TC>>> neighbors(cells.begin(), cells.end());
+
     std::map<TA,std::map<TAC,Tresult>> Datas;
     #pragma omp parallel for collapse(2) schedule(dynamic)
     for(size_t i0=0; i0<list_A0.size(); ++i0)
     {
-        for(size_t i1=0; i1<list_A1.size(); ++i1)
+        for(size_t i1=0; i1<neighbors.size(); ++i1)
         {
             const TA iat0 = list_A0[i0];
-            const TA iat1 = list_A1[i1].first;
-            const TC &cell1 = list_A1[i1].second;
+            const TA iat1 = neighbors[i1].first.first;
             const int it0 = ucell.iat2it[iat0];
             const int ia0 = ucell.iat2ia[iat0];
             const int it1 = ucell.iat2it[iat1];
@@ -185,15 +197,22 @@ auto LRI_CV<Tdata>::cal_datas(
             const ModuleBase::Vector3<double> tau1 = ucell.atoms[it1].tau[ia1];
             const double Rcut
                 = std::min(func_cal_Rcut(it0, it1), func_cal_Rcut(it1, it0));
-            const Abfs::Vector3_Order<double> R_delta = -tau0+tau1+(RI_Util::array3_to_Vector3(cell1)*ucell.latvec);
-            if( R_delta.norm()*ucell.lat0 < Rcut )
+            Tresult Data;
+            bool in_range = false;
+            for (const TC& cell1: neighbors[i1].second)
             {
-                const Tresult Data = func_DPcal_data(it0, it1, R_delta, flags);
-                // if(Data.norm(std::numeric_limits<double>::max()) > threshold)
-                // {
-                    #pragma omp critical(LRI_CV_cal_datas)
-                    Datas[list_A0[i0]][list_A1[i1]] = Data;
-                // }
+                const Abfs::Vector3_Order<double> R_delta
+                    = -tau0+tau1+(RI_Util::array3_to_Vector3(cell1)*ucell.latvec);
+                if( R_delta.norm()*ucell.lat0 < Rcut )
+                {
+                    ExxLriDetail::add_gamma_image(Data, func_DPcal_data(it0, it1, R_delta, flags));
+                    in_range = true;
+                }
+            }
+            if (in_range)
+            {
+                #pragma omp critical(LRI_CV_cal_datas)
+                Datas[iat0][neighbors[i1].first] = Data;
             }
         }
     }

@@ -53,17 +53,16 @@ class Center2_Orb::Orb21
 
     /// All magnetic components, ordered as [mA1][mA2][mB].
     std::vector<double> cal_overlap(const ModuleBase::Vector3<double> &RA, const ModuleBase::Vector3<double> &RB) const;
+    void cal_overlap(Orb11::Displacement& displacement, std::vector<double>& values) const;
     std::vector<ModuleBase::Vector3<double>> cal_grad_overlap(
         const ModuleBase::Vector3<double> &RA, const ModuleBase::Vector3<double> &RB) const;
 
   private:
     friend class SharedRadialTablesTest;
 
-    template <typename T>
-    std::vector<T> cal_magnetic_components(
-        const ModuleBase::Vector3<double> &RA, const ModuleBase::Vector3<double> &RB,
-        std::vector<T> (Orb11::*evaluate)(const ModuleBase::Vector3<double> &, const ModuleBase::Vector3<double> &)
-            const) const;
+    /// evaluate(orbital, overlaps) fills all [mA][mB] of one product orbital.
+    template <typename T, typename Evaluate>
+    void cal_magnetic_components(const Evaluate& evaluate, std::vector<T>& result) const;
 
     const Numerical_Orbital_Lm& nA1;
     const Numerical_Orbital_Lm& nA2;

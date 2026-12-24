@@ -225,11 +225,8 @@ ModuleBase::Vector3<double> Center2_Orb::Orb21::cal_grad_overlap(const ModuleBas
     return grad_overlap;
 }
 
-template <typename T>
-std::vector<T> Center2_Orb::Orb21::cal_magnetic_components(
-    const ModuleBase::Vector3<double> &RA, const ModuleBase::Vector3<double> &RB,
-    std::vector<T> (Orb11::*evaluate)(const ModuleBase::Vector3<double> &, const ModuleBase::Vector3<double> &)
-        const) const
+template <typename T, typename Evaluate>
+void Center2_Orb::Orb21::cal_magnetic_components(const Evaluate& evaluate, std::vector<T>& result) const
 {
     const int LA1 = this->nA1.getL();
     const int LA2 = this->nA2.getL();
@@ -237,14 +234,16 @@ std::vector<T> Center2_Orb::Orb21::cal_magnetic_components(
     const int count_A2 = 2 * LA2 + 1;
     const int count_B = 2 * this->nB.getL() + 1;
     const int count = count_A1 * count_A2 * count_B;
-    std::vector<T> result(count);
+    result.assign(count, T());
+    static thread_local std::vector<T> overlaps;
     for (const std::pair<const int, Center2_Orb::Orb11> &orbital : this->orb11s)
     {
         const int LA = orbital.first;
         const int count_A = 2 * LA + 1;
         // These two-center overlaps are shared by all ways to couple the
         // magnetic components of the two original orbitals on center A.
-        const std::vector<T> overlaps = (orbital.second.*evaluate)(RA, RB);
+        overlaps.resize(count_A * count_B);
+        evaluate(orbital.second, overlaps);
         for (int ma1 = 0; ma1 < count_A1; ++ma1)
         {
             const int idx1 = this->MGT.get_lm_index(LA1, ma1);
@@ -268,17 +267,35 @@ std::vector<T> Center2_Orb::Orb21::cal_magnetic_components(
             }
         }
     }
-    return result;
+}
+
+void Center2_Orb::Orb21::cal_overlap(Orb11::Displacement& displacement, std::vector<double>& values) const
+{
+    this->cal_magnetic_components(
+        [&displacement](const Orb11& orbital, std::vector<double>& overlaps) {
+            orbital.cal_overlap(displacement, overlaps.data());
+        },
+        values);
 }
 
 std::vector<double> Center2_Orb::Orb21::cal_overlap(
     const ModuleBase::Vector3<double> &RA, const ModuleBase::Vector3<double> &RB) const
 {
-    return this->cal_magnetic_components<double>(RA, RB, &Orb11::cal_overlap);
+    Orb11::Displacement displacement;
+    displacement.set(RA, RB);
+    std::vector<double> values;
+    this->cal_overlap(displacement, values);
+    return values;
 }
 
 std::vector<ModuleBase::Vector3<double>> Center2_Orb::Orb21::cal_grad_overlap(
     const ModuleBase::Vector3<double> &RA, const ModuleBase::Vector3<double> &RB) const
 {
-    return this->cal_magnetic_components<ModuleBase::Vector3<double>>(RA, RB, &Orb11::cal_grad_overlap);
+    std::vector<ModuleBase::Vector3<double>> values;
+    this->cal_magnetic_components(
+        [&RA, &RB](const Orb11& orbital, std::vector<ModuleBase::Vector3<double>>& overlaps) {
+            overlaps = orbital.cal_grad_overlap(RA, RB);
+        },
+        values);
+    return values;
 }

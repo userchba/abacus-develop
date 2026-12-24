@@ -36,8 +36,10 @@ RI::Tensor<Tdata> Matrix_Orbs21::cal_overlap_matrix(
         default:	throw std::invalid_argument(std::string(__FILE__)+" line "+std::to_string(__LINE__));
     }
 
-    const ModuleBase::Vector3<double> position_A = tauA * lat0;
-    const ModuleBase::Vector3<double> position_B = tauB * lat0;
+    // All radial triples of the two atoms share the angular factors.
+    static thread_local Center2_Orb::Orb11::Displacement displacement;
+    static thread_local std::vector<double> overlaps;
+    displacement.set(tauA * lat0, tauB * lat0);
     for( const std::pair<const int, std::map<size_t, std::map<int, std::map<size_t, std::map<int, std::map<size_t, Center2_Orb::Orb21>>>>>> &co3 : center2_orb21_s.at(TA).at(TB) )
     {
         const int LA1 = co3.first;
@@ -56,7 +58,10 @@ RI::Tensor<Tdata> Matrix_Orbs21::cal_overlap_matrix(
                         for (const std::pair<const size_t, Center2_Orb::Orb21> &co8 : co7.second)
                         {
                             const size_t NB = co8.first;
-                            const std::vector<double> overlaps = co8.second.cal_overlap(position_A, position_B);
+                            const auto &index_MA1 = index_A1[TA][LA1][NA1];
+                            const auto &index_MA2 = index_A2[TA][LA2][NA2];
+                            const auto &index_MB = index_B[TB][LB][NB];
+                            co8.second.cal_overlap(displacement, overlaps);
                             for (size_t MA1 = 0; MA1 != 2 * LA1 + 1; ++MA1)
                             {
                                 for (size_t MA2 = 0; MA2 != 2 * LA2 + 1; ++MA2)
@@ -65,9 +70,9 @@ RI::Tensor<Tdata> Matrix_Orbs21::cal_overlap_matrix(
                                     {
                                         const size_t offset = (MA1 * (2 * LA2 + 1) + MA2) * (2 * LB + 1) + MB;
                                         const Tdata overlap = overlaps[offset];
-                                        const size_t iA1 = index_A1[TA][LA1][NA1][MA1];
-                                        const size_t iA2 = index_A2[TA][LA2][NA2][MA2];
-                                        const size_t iB = index_B[TB][LB][NB][MB];
+                                        const size_t iA1 = index_MA1[MA1];
+                                        const size_t iA2 = index_MA2[MA2];
+                                        const size_t iB = index_MB[MB];
                                         switch(matrix_order)
                                         {
                                             case Matrix_Order::A1A2B:	m(iA1,iA2,iB) = overlap;	break;

@@ -44,6 +44,35 @@ ModuleBase::Vector3<double> PosOpCalc::pos_matrix(const ModuleBase::Vector3<doub
     return temp_prp;
 }
 
+void PosOpCalc::pos_matrix(const ModuleBase::Vector3<double>& R1,
+                           int T1, int L1, int N1,
+                           Center2_Orb::Orb11::Displacement& displacement,
+                           int T2, int L2, int N2,
+                           std::vector<ModuleBase::Vector3<double>>& values) const
+{
+    static thread_local std::vector<double> overlap_o;
+    static thread_local std::vector<double> overlap_r; // [m1][m][m2], m = 0, 1, -1 for z, x, y
+    const int count_1 = 2 * L1 + 1;
+    const int count_2 = 2 * L2 + 1;
+    const double factor = sqrt(ModuleBase::FOUR_PI / 3.0);
+    overlap_o.resize(count_1 * count_2);
+    basis_.get_center2_orb11().at(T1).at(T2).at(L1).at(N1).at(L2).at(N2).cal_overlap(displacement, overlap_o.data());
+    basis_.get_center2_orb21_r().at(T1).at(T2).at(L1).at(N1).at(L2).at(N2).cal_overlap(displacement, overlap_r);
+    values.resize(count_1 * count_2);
+    for (int m1 = 0; m1 < count_1; ++m1)
+    {
+        const double* r_z = overlap_r.data() + 3 * m1 * count_2;
+        const double* r_x = r_z + count_2;
+        const double* r_y = r_x + count_2;
+        for (int m2 = 0; m2 < count_2; ++m2)
+        {
+            const int index = m1 * count_2 + m2;
+            values[index] = ModuleBase::Vector3<double>(-factor * r_x[m2], -factor * r_y[m2], factor * r_z[m2])
+                            + R1 * overlap_o[index];
+        }
+    }
+}
+
 ModuleBase::Vector3<double> PosOpCalc::pos_grad_matrix(const ModuleBase::Vector3<double>& R1,
                                                         int T1, int L1, int m1, int N1,
                                                         const ModuleBase::Vector3<double>& R2,

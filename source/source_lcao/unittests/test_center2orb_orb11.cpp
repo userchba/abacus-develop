@@ -97,6 +97,19 @@ void compare_orb11(const bool require_shared, const bool use_gpu)
                 }
             }
         }
+        // One displacement serves all orbital pairs of two atoms.
+        for (const ModuleBase::Vector3<double> &position : SharedRadialTablesTest::positions(2.0 * basis.front().getRcut()))
+        {
+            Center2_Orb::Orb11::Displacement displacement;
+            displacement.set(origin, position);
+            for (std::size_t i = 0; i < shared_tables.size(); ++i)
+            {
+                const std::vector<double> expected = shared_tables[i]->cal_overlap(origin, position);
+                std::vector<double> values(expected.size());
+                shared_tables[i]->cal_overlap(displacement, values.data());
+                EXPECT_EQ(values, expected);
+            }
+        }
         SharedRadialTablesTest::release(shared_tables);
     }
 }
