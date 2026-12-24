@@ -10,6 +10,8 @@
 #include "source_hsolver/module_genelpa/elpa_new.h"
 #include "source_hsolver/module_linalg/matrix_block_ops.h"
 #include "omp.h"
+#include <algorithm>
+#include <complex>
 #include <cstdlib>
 #include <cstring>
 #include <cstdio>
@@ -95,6 +97,56 @@ elpa_t find_gpu_handle(const MPI_Comm comm, const std::vector<int>& layout)
     }
     return nullptr;
 }
+
+bool diag_real(const int, const int, const bool, const ModuleBase::MatrixBlock<double>&,
+               const ModuleBase::MatrixBlock<double>&, psi::Psi<double>&, double*, MPI_Comm&)
+{
+    return false;
+}
+
+// At the Gamma point H and S have no imaginary part. The real solver then takes
+// a quarter of the operations and half of the communication and memory.
+bool diag_real(const int nlocal,
+               const int nbands,
+               const bool use_gpu,
+               const ModuleBase::MatrixBlock<std::complex<double>>& h_mat,
+               const ModuleBase::MatrixBlock<std::complex<double>>& s_mat,
+               psi::Psi<std::complex<double>>& psi,
+               double* eigenvalue,
+               MPI_Comm& comm)
+{
+    const auto has_no_imaginary_part = [](const ModuleBase::MatrixBlock<std::complex<double>>& matrix) {
+        return std::all_of(matrix.p, matrix.p + matrix.row * matrix.col,
+                           [](const std::complex<double>& value) { return value.imag() == 0.0; });
+    };
+    int real = has_no_imaginary_part(h_mat) && has_no_imaginary_part(s_mat);
+    MPI_Allreduce(MPI_IN_PLACE, &real, 1, MPI_INT, MPI_MIN, comm);
+    if (!real)
+    {
+        return false;
+    }
+    const auto real_matrix = [](const ModuleBase::MatrixBlock<std::complex<double>>& matrix) {
+        const std::size_t size = matrix.row * matrix.col;
+        std::vector<double> upper(size);
+        std::transform(matrix.p, matrix.p + size, upper.begin(),
+                       [](const std::complex<double>& value) { return value.real(); });
+        std::vector<double> full(size);
+        copy_hermitian_upper(matrix.desc[2],
+                             ModuleBase::MatrixBlock<double>{upper.data(), matrix.row, matrix.col, matrix.desc},
+                             ModuleBase::MatrixBlock<double>{full.data(), matrix.row, matrix.col, matrix.desc});
+        return full;
+    };
+    std::vector<double> h_real = real_matrix(h_mat);
+    std::vector<double> s_real = real_matrix(s_mat);
+    ModuleBase::MatrixBlock<double> h_block{h_real.data(), h_mat.row, h_mat.col, h_mat.desc};
+    ModuleBase::MatrixBlock<double> s_block{s_real.data(), s_mat.row, s_mat.col, s_mat.desc};
+    psi::Psi<double> psi_real(1, psi.get_nbands(), psi.get_nbasis(), psi.get_nbasis(), true);
+    int overlap_factor = 0;
+    DiagoElpaNative<double> solver(nlocal, nbands, use_gpu, overlap_factor);
+    solver.diag_pool(h_block, s_block, psi_real, eigenvalue, comm);
+    std::copy(psi_real.get_pointer(), psi_real.get_pointer() + psi_real.size(), psi.get_pointer());
+    return true;
+}
 } // namespace
 
 template <typename T>
@@ -140,7 +192,10 @@ void DiagoElpaNative<T>::diag_pool(ModuleBase::MatrixBlock<T>& h_mat,
                                    Real* eigenvalue_in,
                                    MPI_Comm& comm)
 {
-
+    if (diag_real(this->nlocal, this->nbands, this->use_gpu, h_mat, s_mat, psi, eigenvalue_in, comm))
+    {
+        return;
+    }
     bool accelerate = this->use_gpu;
 #if defined(__ROCM) && ELPA_WITH_AMD_GPU_VERSION
     // Keep the device context available for grid integration and EXX.

@@ -22,6 +22,7 @@
 #include <complex>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 
 TEST(DiagoElpaNative, RejectsUninitializedGpuBeforeMatrixAccess)
 {
@@ -44,6 +45,18 @@ TEST(DiagoElpaNative, RejectsUninitializedGpuBeforeMatrixAccess)
     {
         const std::string message = error.what();
         EXPECT_NE(message.find("DeviceContext"), std::string::npos);
+    }
+}
+
+// Matrices of the Gamma point, for which the solver uses real arithmetic.
+void drop_imaginary_parts(DiagoPrepare<std::complex<double>>& dp)
+{
+    for (std::vector<std::complex<double>>* matrix: {&dp.h, &dp.s})
+    {
+        for (std::complex<double>& value: *matrix)
+        {
+            value = value.real();
+        }
     }
 }
 
@@ -100,7 +113,7 @@ void DiagoPrepare<T>::diago_native_with_poisoned_lower(const bool use_gpu)
     EXPECT_EQ(hmtest.s_local, s_local);
 }
 
-class DiagoElpaNativeUpperTest : public ::testing::TestWithParam<int>
+class DiagoElpaNativeUpperTest : public ::testing::TestWithParam<std::tuple<int, bool>>
 {
 };
 
@@ -109,12 +122,16 @@ TEST_P(DiagoElpaNativeUpperTest, PreservesInputsAndIgnoresLowerTriangle)
     DiagoPrepare<std::complex<double>> dp(
         0,
         0,
-        GetParam(),
+        std::get<0>(GetParam()),
         0,
         "genelpa",
         "H-KPoints-Si2.dat",
         "S-KPoints-Si2.dat");
     ASSERT_TRUE(dp.produce_HS());
+    if (std::get<1>(GetParam()))
+    {
+        drop_imaginary_parts(dp);
+    }
 #ifdef _OPENMP
     const int caller_threads = omp_get_max_threads();
 #endif
@@ -130,7 +147,8 @@ TEST_P(DiagoElpaNativeUpperTest, PreservesInputsAndIgnoresLowerTriangle)
     }
 }
 
-INSTANTIATE_TEST_SUITE_P(BlockSizes, DiagoElpaNativeUpperTest, ::testing::Values(1, 2, 3));
+INSTANTIATE_TEST_SUITE_P(BlockSizes, DiagoElpaNativeUpperTest,
+                         ::testing::Combine(::testing::Values(1, 2, 3), ::testing::Bool()));
 
 // Observe the actual solve handle through test-target-only linker wrappers.
 #if defined(__ELPA) && defined(__ROCM) && defined(__linux__)
@@ -236,14 +254,21 @@ class DiagoElpaNativeAmdGpuTest : public ::testing::Test
 
 TEST_F(DiagoElpaNativeAmdGpuTest, MatchesLapack)
 {
-    DiagoPrepare<std::complex<double>> dp(0, 0, 2, 0, "genelpa", "H-KPoints-Si2.dat", "S-KPoints-Si2.dat");
-    ASSERT_TRUE(dp.produce_HS());
-    dp.diago_native_with_poisoned_lower(true);
-    if (dp.myrank == 0)
+    for (const bool real: {false, true})
     {
-        dp.diago_lapack();
-        std::stringstream out_info;
-        EXPECT_TRUE(dp.compare_eigen(out_info)) << out_info.str();
+        DiagoPrepare<std::complex<double>> dp(0, 0, 2, 0, "genelpa", "H-KPoints-Si2.dat", "S-KPoints-Si2.dat");
+        ASSERT_TRUE(dp.produce_HS());
+        if (real)
+        {
+            drop_imaginary_parts(dp);
+        }
+        dp.diago_native_with_poisoned_lower(true);
+        if (dp.myrank == 0)
+        {
+            dp.diago_lapack();
+            std::stringstream out_info;
+            EXPECT_TRUE(dp.compare_eigen(out_info)) << out_info.str();
+        }
     }
 }
 
