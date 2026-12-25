@@ -302,12 +302,12 @@ typename GdlaExchange<T>::Forces GdlaExchange<T>::periodic_force(int spin, doubl
 }
 
 template <typename T>
-RI::Tensor<T> GdlaExchange<T>::periodic_stress(int spin, double threshold)
+RI::Tensor<T> GdlaExchange<T>::periodic_stress(int spin, double threshold, bool symmetric)
 {
     ModuleBase::timer::Scope timer("GdlaExchange", "periodic_stress");
     const Blocks& density = densities_.at(std::to_string(spin));
     periodic_->set_Ds(density, threshold);
-    periodic_->cal_stress();
+    periodic_->cal_stress(false, symmetric);
     return std::move(periodic_->stress);
 }
 
