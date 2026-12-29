@@ -143,7 +143,7 @@ template <typename Tdata>
 static bool exx_k2r_fft(const UnitCell& ucell, const ExxK2R::Mesh& mesh,
                         const std::vector<std::size_t>& order,
                         const std::vector<const std::vector<ExxK2R::Complex>*>& matrices,
-                        const Parallel_Blkcyclic& pv, int nspin,
+                        const Parallel_Blkcyclic& pv, int nspin, int is_k,
                         std::vector<std::map<TA, std::map<TAC, RI::Tensor<Tdata>>>>& result)
 {
     ModuleBase::timer::start("RI_2D_Comm", "exx_k2r_fft");
@@ -167,7 +167,7 @@ static bool exx_k2r_fft(const UnitCell& ucell, const ExxK2R::Mesh& mesh,
             int i;
             int s;
             std::tie(a, i, s) = get_iat_iw_is_block(ucell, pv.irglb(row));
-            const int spin = get_is_block(0, s, t);
+            const int spin = get_is_block(is_k, s, t);
             const std::size_t na = ucell.atoms[ucell.iat2it[a]].nw;
             const std::size_t nb = ucell.atoms[ucell.iat2it[b]].nw;
             auto& images = groups[{spin, a, b}];
@@ -197,7 +197,7 @@ bool RI_2D_Comm::try_exx_fft(const UnitCell& ucell, const K_Vectors& kv,
                              const Parallel_Blkcyclic& pv, int nspin, bool spgsym, bool column_major,
                              std::vector<std::map<TA, std::map<TAC, RI::Tensor<Tdata>>>>& result)
 {
-    if ((nspin != 1 && nspin != 4) || !column_major || matrices.size() < 2)
+    if (!column_major || matrices.size() < 2)
     {
         return false;
     }
@@ -231,11 +231,23 @@ bool RI_2D_Comm::try_exx_fft(const UnitCell& ucell, const K_Vectors& kv,
         }
     }
     const auto order = ExxK2R::permutation(mesh, points);
-    if (order.empty() || order.size() != matrices.size())
+    // For nspin 2, all D(k) of spin up are followed by those of spin down on the same mesh.
+    const std::size_t nspin_k = nspin == 2 ? 2 : 1;
+    if (order.empty() || order.size() * nspin_k != matrices.size())
     {
         return false;
     }
-    return exx_k2r_fft(ucell, mesh, order, matrices, pv, nspin, result);
+    for (std::size_t is_k = 0; is_k < nspin_k; ++is_k)
+    {
+        const std::size_t start = is_k * order.size();
+        const std::vector<const std::vector<std::complex<double>>*> spin_matrices(
+            matrices.begin() + start, matrices.begin() + start + order.size());
+        if (!exx_k2r_fft(ucell, mesh, order, spin_matrices, pv, nspin, static_cast<int>(is_k), result))
+        {
+            return false;
+        }
+    }
+    return true;
 }
 
 template bool RI_2D_Comm::try_exx_fft<double>(

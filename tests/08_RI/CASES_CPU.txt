@@ -6,6 +6,7 @@ relax_hse_gamma
 md_hse_multik
 relax_cell_hse_multik
 scf_hse_symm_multik
+scf_hse_spin2_multik
 scf_hse_complex_multik
 scf_hf_multik
 scf_pbe0_multik

@@ -1,0 +1,1 @@
+scf HSE on Si, multi-k, nspin=2 with a fixed magnetic moment, symmetry=1, D(k) to D(R) with exx_k2r_fft=1. The reference is from the direct sum (exx_k2r_fft=0).

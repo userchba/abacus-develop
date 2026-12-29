@@ -914,7 +914,7 @@ Use the same scheme for consistent SCF and NSCF bands. A source configuration mi
         item.annotation = "FFT of mixed multi-k EXX density matrices";
         item.category = "Exact Exchange (LCAO)";
         item.type = "Boolean";
-        item.description = "Use a batched FFT on complete unshifted k meshes for nspin 1 or 4. Other inputs use the direct sum.";
+        item.description = "Use a batched FFT on complete unshifted k meshes. Other meshes use the direct sum.";
         item.default_value = "False";
         item.unit = "";
         read_sync_bool(input.exx_k2r_fft);
