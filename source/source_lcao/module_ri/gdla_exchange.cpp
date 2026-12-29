@@ -4,6 +4,10 @@
 
 #include <gdla/contractions.hpp>
 #include <gdla/gdla_config.h>
+#if __has_include(<gdla/contractions/periodic_exx_gradient.hpp>) && GDLA_HAS_CHI0_KERNELS
+#include <gdla/contractions/periodic_exx_gradient.hpp>
+#define ABACUS_GDLA_ENERGY_GRADIENT
+#endif
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -102,6 +106,25 @@ struct GdlaExchange<T>::Gamma
 };
 
 template <typename T>
+struct GdlaExchange<T>::EnergyGradient
+{
+#ifdef ABACUS_GDLA_ENERGY_GRADIENT
+    EnergyGradient(const Basis& ao, const Basis& aux) : solver(ao, aux) {}
+    gdla::contractions::PeriodicEXXGradient<double> solver;
+#endif
+    // C and V share their tiles with the caller. The exchange engine gives up its device
+    // copies during a gradient run and loads them again for the next Hamiltonian.
+    Blocks c;
+    Blocks v;
+    double c_threshold = 0.0;
+    double v_threshold = 0.0;
+    bool engine_loaded = true;
+    std::map<int, Forces> force;
+    std::map<int, RI::Tensor<T>> stress;
+    bool print = false;
+};
+
+template <typename T>
 GdlaExchange<T>::GdlaExchange(const Basis& ao, const Basis& aux, bool gpu, MPI_Comm comm,
                               const std::map<int, Position>& positions,
                               const std::array<Position, 3>& lattice, Cell period, bool gamma_pairs, bool hse_derivatives)
@@ -123,7 +146,19 @@ GdlaExchange<T>::GdlaExchange(const Basis& ao, const Basis& aux, bool gpu, MPI_C
     engine_->prefer_compact_gpu(gpu);
     engine_->set_parallel(comm, positions, lattice, period);
     // Keep the derivative sums unrestricted, even when H uses irreducible sectors.
-    if (hse_derivatives)
+#ifdef ABACUS_GDLA_ENERGY_GRADIENT
+    if constexpr (std::is_same<T, double>::value)
+    {
+        const char* env = std::getenv("ABACUS_GDLA_ENERGY_GRADIENT");
+        if (hse_derivatives && gpu && !(env && std::strcmp(env, "0") == 0))
+        {
+            gradient_.reset(new EnergyGradient(ao, aux));
+            gradient_->solver.use_gpu(true);
+            gradient_->solver.set_parallel(comm, positions, lattice, period);
+        }
+    }
+#endif
+    if (hse_derivatives && !gradient_)
     {
         periodic_.reset(new gdla::contractions::PeriodicEXX<T>(ao, aux));
         periodic_->use_gpu(gpu);
@@ -150,6 +185,17 @@ void GdlaExchange<T>::set_Vs(const Blocks& v, double threshold)
     }
     engine_->set_Ws(v, threshold);
     if (periodic_) periodic_->set_Vs(v, threshold);
+#ifdef ABACUS_GDLA_ENERGY_GRADIENT
+    if constexpr (std::is_same<T, double>::value)
+    {
+        if (gradient_)
+        {
+            gradient_->v = v;
+            gradient_->v_threshold = threshold;
+            gradient_->solver.set_Vs(v, threshold);
+        }
+    }
+#endif
 }
 
 template <typename T>
@@ -161,6 +207,17 @@ void GdlaExchange<T>::set_Cs(const Blocks& c, double threshold)
     }
     engine_->set_Cs(c, threshold);
     if (periodic_) periodic_->set_Cs(c, threshold);
+#ifdef ABACUS_GDLA_ENERGY_GRADIENT
+    if constexpr (std::is_same<T, double>::value)
+    {
+        if (gradient_)
+        {
+            gradient_->c = c;
+            gradient_->c_threshold = threshold;
+            gradient_->solver.set_Cs(c, threshold);
+        }
+    }
+#endif
 }
 
 template <typename T>
@@ -194,6 +251,15 @@ typename GdlaExchange<T>::Blocks GdlaExchange<T>::contract(const Blocks& d, doub
             return std::move(gamma_->solver.Sigmas);
         }
     }
+#ifdef ABACUS_GDLA_ENERGY_GRADIENT
+    if (gradient_ && !gradient_->engine_loaded)
+    {
+        gradient_->solver.release();
+        engine_->set_Ws(gradient_->v, gradient_->v_threshold);
+        engine_->set_Cs(gradient_->c, gradient_->c_threshold);
+        gradient_->engine_loaded = true;
+    }
+#endif
     // Consume each spin channel before reusing the same device storage.
     engine_->set_Gs(d, threshold * admit_);
     engine_->cal_Sigmas();
@@ -289,12 +355,60 @@ void GdlaExchange<T>::save_density(const std::string& spin, const Blocks& densit
     // RI tensors share their buffers. Keep the last unscreened D from each
     // channel until both derivatives have used it, without a second SCF redistribution.
     densities_[spin] = density;
+    if (gradient_)
+    {
+        gradient_->force.clear();
+        gradient_->stress.clear();
+    }
+}
+
+template <typename T>
+void GdlaExchange<T>::set_gradients(const Gradient& data, bool coulomb, bool print)
+{
+    gradient_->print = print;
+#ifdef ABACUS_GDLA_ENERGY_GRADIENT
+    if constexpr (std::is_same<T, double>::value)
+    {
+        if (coulomb) gradient_->solver.set_dVs(data);
+        else gradient_->solver.set_dCs(data);
+    }
+#endif
+}
+
+template <typename T>
+const typename GdlaExchange<T>::EnergyGradient& GdlaExchange<T>::energy_gradient(int spin, double threshold)
+{
+#ifdef ABACUS_GDLA_ENERGY_GRADIENT
+    if constexpr (std::is_same<T, double>::value)
+    {
+        if (gradient_->force.count(spin) == 0)
+        {
+            ModuleBase::timer::Scope timer("GdlaExchange", "energy_gradient");
+            if (gradient_->engine_loaded)
+            {
+                engine_->free_Gs();
+                engine_->free_Cs();
+                engine_->free_Ws();
+                gradient_->engine_loaded = false;
+            }
+            gradient_->solver.run(densities_.at(std::to_string(spin)), threshold * admit_);
+            if (gradient_->print)
+            {
+                std::cout << " EXX energy gradient: " << gradient_->solver.description() << std::endl;
+            }
+            gradient_->force[spin] = gradient_->solver.force;
+            gradient_->stress[spin] = gradient_->solver.stress;
+        }
+    }
+#endif
+    return *gradient_;
 }
 
 template <typename T>
 typename GdlaExchange<T>::Forces GdlaExchange<T>::periodic_force(int spin, double threshold)
 {
     ModuleBase::timer::Scope timer("GdlaExchange", "periodic_force");
+    if (gradient_) return this->energy_gradient(spin, threshold).force.at(spin);
     const Blocks& density = densities_.at(std::to_string(spin));
     periodic_->set_Ds(density, threshold);
     periodic_->cal_force();
@@ -305,6 +419,7 @@ template <typename T>
 RI::Tensor<T> GdlaExchange<T>::periodic_stress(int spin, double threshold, bool symmetric)
 {
     ModuleBase::timer::Scope timer("GdlaExchange", "periodic_stress");
+    if (gradient_) return this->energy_gradient(spin, threshold).stress.at(spin);
     const Blocks& density = densities_.at(std::to_string(spin));
     periodic_->set_Ds(density, threshold);
     periodic_->cal_stress(false, symmetric);

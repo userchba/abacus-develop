@@ -39,7 +39,11 @@ class GdlaExchange
     ~GdlaExchange();
     bool compact() const;
     static bool request_hse_derivatives(bool needed, bool gamma_pairs);
-    bool periodic_derivatives() const { return bool(periodic_); }
+    bool periodic_derivatives() const { return bool(periodic_) || bool(gradient_); }
+    // Real fields on a device: one contraction per spin gives the force and the stress.
+    // dC and dV stay on the host, and no strain fields are needed.
+    bool energy_gradient() const { return bool(gradient_); }
+    void set_gradients(const Gradient& data, bool coulomb, bool print);
     void set_strain(const Strain& data, bool coulomb, double threshold);
     void save_density(const std::string& spin, const Blocks& density);
     Forces periodic_force(int spin, double threshold);
@@ -56,7 +60,10 @@ class GdlaExchange
 
   private:
     struct Gamma;
+    struct EnergyGradient;
+    const EnergyGradient& energy_gradient(int spin, double threshold);
     std::unique_ptr<Gamma> gamma_;
+    std::unique_ptr<EnergyGradient> gradient_;
     std::unique_ptr<gdla::contractions::PeriodicGW<T>> engine_;
     std::unique_ptr<gdla::contractions::PeriodicEXX<T>> periodic_;
     std::map<std::string, Blocks> densities_;

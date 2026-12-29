@@ -300,6 +300,11 @@ private:
     void set_gdla_gradients(const UnitCell& cell, const typename GdlaExchange<Tdata>::Gradient& fields,
                             bool coulomb, double threshold, double strain_threshold)
     {
+        if (gdla_->energy_gradient())
+        {
+            gdla_->set_gradients(fields, coulomb, runtime.rank == 0);
+            return;
+        }
         if (runtime.cal_force) gdla_->set_derivatives(fields, coulomb, threshold);
         if (runtime.cal_stress)
         {
