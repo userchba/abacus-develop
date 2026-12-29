@@ -224,6 +224,7 @@ TEST(ReadInpExxDftu, RegisteredDefaultsAndScalarReader)
     auto dc = item_named(reader, "dftu_dc");
     auto alpha = item_named(reader, "dftu_alpha");
     EXPECT_EQ(parameter.inp.dftu_dc, "fll");
+    EXPECT_TRUE(parameter.inp.exx_k2r_fft);
     ASSERT_TRUE(alpha.check_value);
     alpha.check_value(alpha, parameter); // Default FLL is not restricted.
     dc.str_values = {"mixed"};

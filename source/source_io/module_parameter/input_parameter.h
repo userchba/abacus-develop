@@ -741,7 +741,7 @@ struct Input_para
     int exx_ewald_tail_guard_cells = 1;
     int exx_ewald_tail_max_expansions = 3;
     std::string exx_backend = "libri";
-    bool exx_k2r_fft = false;
+    bool exx_k2r_fft = true;
     std::string rpa_abfs_preorth = "none";
     double rpa_abfs_preorth_threshold = 1.0e-2;
     int out_librpa_reader_version = 0;
