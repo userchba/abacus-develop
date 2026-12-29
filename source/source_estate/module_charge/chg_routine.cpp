@@ -87,6 +87,11 @@ void module_charge::chgmixing_ks(const int iter,
 
     if (ctx.ks_run)
     {
+#ifdef __MPI
+        // The k-point pools may differ by roundoff, but mixing and the potential
+        // are collective: every rank must take the same branches below.
+        MPI_Bcast(&drho, 1, MPI_DOUBLE, 0, INT_BGROUP);
+#endif
         // mixing will restart at p_chgmix->mixing_restart steps
         if (drho <= inp.mixing_restart && inp.mixing_restart > 0.0
             && p_chgmix->mixing_restart_step > iter)
@@ -127,6 +132,9 @@ void module_charge::chgmixing_ks(const int iter,
                 conv_esolver
                     = (std::abs(pelec->f_en.etot_delta * ModuleBase::Ry_to_eV) < scf_ene_thr);
             }
+#ifdef __MPI
+            MPI_Bcast(&conv_esolver, 1, MPI_C_BOOL, 0, INT_BGROUP);
+#endif
         }
 
         // If drho < hsolver_error in the first iter or drho < scf_thr, we
