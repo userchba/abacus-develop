@@ -113,6 +113,30 @@ TEST_F(ParaCommon, Bcast)
     }
 }
 
+TEST_F(ParaCommon, BcastOnComm)
+{
+    const int world_rank = mpiContext.GetRank();
+    const int color = world_rank % 2;
+    MPI_Comm sub_comm = MPI_COMM_NULL;
+    MPI_Comm_split(MPI_COMM_WORLD, color, world_rank, &sub_comm);
+
+    int sub_rank = -1;
+    MPI_Comm_rank(sub_comm, &sub_rank);
+
+    double value = (sub_rank == 0) ? (1.25 + color) : -99.0;
+    bool flag = (sub_rank == 0) ? (color == 1) : (color == 0);
+
+    Parallel_Common::bcast_double(value, sub_comm);
+    Parallel_Common::bcast_bool(flag, sub_comm);
+
+    const double expected_value = 1.25 + color;
+    const bool expected_flag = (color == 1);
+    EXPECT_DOUBLE_EQ(value, expected_value);
+    EXPECT_EQ(flag, expected_flag);
+
+    MPI_Comm_free(&sub_comm);
+}
+
 int main(int argc, char** argv)
 {
 

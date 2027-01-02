@@ -120,6 +120,11 @@ void bcast_bool(bool& object, const MPI_Comm& comm)
         object = static_cast<bool>(swap);
     }
 }
+
+void bcast_double(double& object, const MPI_Comm& comm)
+{
+    MPI_Bcast(&object, 1, MPI_DOUBLE, 0, comm);
+}
 #endif
 
 void bcast_char(char* object, const int n)

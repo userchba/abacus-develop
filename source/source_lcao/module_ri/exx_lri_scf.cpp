@@ -1,6 +1,7 @@
 #include "exx_lri_scf.h"
 #include "exx_lri_interface.h"
 #include "source_base/formatter.h"
+#include "source_base/parallel_common.h"
 #include "source_base/timer_wrapper.h"
 #include "source_base/tool_quit.h"
 #include "source_cell/unitcell.h"
@@ -154,6 +155,7 @@ ExxLriScf::Step Exx_LRI_Interface<T, Tdata>::exx_after_converge(
         if (this->two_level_step > 0)
         {
             ediff = std::abs(etot - etot_last_outer_loop) * ModuleBase::Ry_to_eV;
+            Parallel_Common::bcast_double(ediff); // the k-point pools may differ by roundoff
             std::cout << FmtCore::format(" deltaE (eV) from outer loop: %.8e \n", ediff);
         }
         const ExxLriScf::Step step =
