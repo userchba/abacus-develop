@@ -61,6 +61,41 @@ endif()
 
 # The calculation fixture initializes both serial and distributed orbital layouts.
 addtest(
+  TARGET MODULE_ESTATE_dm_from_psi
+  LIBS parameter base device symmetry psi
+  SOURCES test_dm_from_psi.cpp
+          ../dm_from_psi.cpp
+          ../density_matrix.cpp
+          ../dmr_gamma.cpp
+          ../dmr_init.cpp
+          ../dm_setter.cpp
+          ../dm_getter.cpp
+          ../dm_tools.cpp
+          ../dmr_k.cpp
+          ../dmr_td.cpp
+          ../dmr_full.cpp
+          tmp_mocks.cpp
+          ${ABACUS_SOURCE_DIR}/source_hamilt/module_hcontainer/base_matrix.cpp
+          ${ABACUS_SOURCE_DIR}/source_hamilt/module_hcontainer/hcontainer.cpp
+          ${ABACUS_SOURCE_DIR}/source_hamilt/module_hcontainer/atom_pair.cpp
+          ${ABACUS_SOURCE_DIR}/source_basis/module_ao/parallel_orbitals.cpp
+          ${ABACUS_SOURCE_DIR}/source_cell/klist.cpp
+          ${ABACUS_SOURCE_DIR}/source_cell/klist_io.cpp
+          ${ABACUS_SOURCE_DIR}/source_cell/parallel_kpoints.cpp
+          ${ABACUS_SOURCE_DIR}/source_cell/reciprocal_grid.cpp)
+
+if(ENABLE_MPI)
+  add_test(
+    NAME MODULE_ESTATE_dm_from_psi_np4
+    COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+            $<TARGET_FILE:MODULE_ESTATE_dm_from_psi> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(MODULE_ESTATE_dm_from_psi MODULE_ESTATE_dm_from_psi_np4
+                       PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
+  set_tests_properties(MODULE_ESTATE_dm_from_psi_np4 PROPERTIES PROCESSORS 4)
+endif()
+
+# The calculation fixture initializes both serial and distributed orbital layouts.
+addtest(
   TARGET MODULE_ESTATE_dm_cal_DMR_test
   LIBS parameter base device symmetry psi
   SOURCES test_cal_dm_r.cpp

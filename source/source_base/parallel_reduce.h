@@ -65,6 +65,11 @@ template <typename T>
 void reduce_min(T& v);
 template <typename T>
 void reduce_max(T& v);
+#ifdef __MPI
+/** @brief Reduce a scalar maximum across an explicit communicator. */
+template <typename T>
+void reduce_max(T& v, const MPI_Comm comm);
+#endif
 /** @brief Reduce an array of maxima across all ranks. */
 void reduce_max(double* values, const int count);
 template <typename T>

@@ -61,6 +61,14 @@ void Parallel_Reduce::reduce_max(T& v)
 #endif
 }
 
+#ifdef __MPI
+template <typename T>
+void Parallel_Reduce::reduce_max(T& v, const MPI_Comm comm)
+{
+    MPI_Allreduce(MPI_IN_PLACE, &v, 1, MPI_Type<T>::value, MPI_MAX, comm);
+}
+#endif
+
 template <typename T>
 void Parallel_Reduce::reduce_min_pool(const int& nproc_in_pool, T& v)
 {
@@ -122,6 +130,10 @@ template void Parallel_Reduce::reduce_min<double>(double&);
 template void Parallel_Reduce::reduce_max<int>(int&);
 template void Parallel_Reduce::reduce_max<float>(float&);
 template void Parallel_Reduce::reduce_max<double>(double&);
+#ifdef __MPI
+template void Parallel_Reduce::reduce_max<int>(int&, const MPI_Comm);
+template void Parallel_Reduce::reduce_max<double>(double&, const MPI_Comm);
+#endif
 
 template void Parallel_Reduce::reduce_min_pool<double>(const int&, double&);
 template void Parallel_Reduce::reduce_max_pool<double>(const int&, double&);

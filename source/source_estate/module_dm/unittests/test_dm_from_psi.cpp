@@ -1,165 +1,244 @@
-#include <chrono>
-
-#include "gmock/gmock.h"
-#include "gtest/gtest.h"
 #include "source_estate/module_dm/density_matrix.h"
-#include "source_hamilt/module_hcontainer/hcontainer.h"
-#include "source_cell/klist.h"
+#include "source_estate/module_dm/dm_from_psi.h"
+
+#include "gtest/gtest.h"
+#include "source_base/matrix.h"
+#include "source_base/vector3.h"
+#include "source_basis/module_ao/parallel_orbitals.h"
+#include "source_psi/psi.h"
+
+#include <algorithm>
+#include <cmath>
+#include <complex>
+#include <cstddef>
+#include <cstdint>
+#include <fstream>
+#include <vector>
+
+#ifdef __MPI
+#include <mpi.h>
+#endif
 
 /************************************************
- *  unit test of DensityMatrix constructor
+ *  unit test of module_dm/dm_from_psi.cpp
  ***********************************************/
 
 /**
- * This unit test dmk_from_psi
+ * - Tested Functions:
+ *   - module_dm::dm_from_psi() for both double (Gamma) and std::complex<double>
+ *     (multi-k) wavefunctions against direct summation over all bands.
+ *   - Trailing empty bands (zero weights) omitted from the GEMM inner dimension,
+ *     an empty band between occupied bands, and an all-empty k-point that must
+ *     still overwrite pre-existing nonzero entries in DensityMatrix.
  */
 
-// test_size is the number of atoms in the unitcell
-// modify test_size to test different size of unitcell
-int test_size = 10;
-int test_nw = 26;
-
-class DMTest : public testing::Test
+namespace
 {
-  protected:
-    Parallel_Orbitals* paraV;
-    int dsize;
-    int my_rank = 0;
-    UnitCell ucell;
-    void SetUp() override
-    {
-#ifdef __MPI
-        // MPI parallel settings
-        MPI_Comm_size(MPI_COMM_WORLD, &dsize);
-        MPI_Comm_rank(MPI_COMM_WORLD, &my_rank);
-#endif
 
-        // set up a unitcell, with one element and test_size atoms, each atom has test_nw orbitals
-        ucell.ntype = 1;
-        ucell.nat = test_size;
-        ucell.atoms = new Atom[ucell.ntype];
-        ucell.iat2it.resize(ucell.nat);
-        ucell.iat2ia.resize(ucell.nat);
-        ucell.atoms[0].tau = new ModuleBase::Vector3<double>[ucell.nat];
-        ucell.itia2iat.create(ucell.ntype, ucell.nat);
-        for (int iat = 0; iat < ucell.nat; iat++)
-        {
-            ucell.iat2it[iat] = 0;
-            ucell.iat2ia[iat] = iat;
-            ucell.atoms[0].tau[iat] = ModuleBase::Vector3<double>(0.0, 0.0, 0.0);
-            ucell.itia2iat(0, iat) = iat;
-        }
-        ucell.atoms[0].na = test_size;
-        ucell.atoms[0].nw = test_nw;
-        ucell.atoms[0].iw2l = new int[test_nw];
-        ucell.atoms[0].iw2m = new int[test_nw];
-        ucell.atoms[0].iw2n = new int[test_nw];
-        for (int iw = 0; iw < test_nw; ++iw)
-        {
-            ucell.atoms[0].iw2l[iw] = 0;
-            ucell.atoms[0].iw2m[iw] = 0;
-            ucell.atoms[0].iw2n[iw] = 0;
-        }
-        ucell.set_iat2iwt(1);
-        init_parav();
-        // set paraV
-        init_parav();
-    }
-
-    void TearDown()
-    {
-        delete paraV;
-        delete[] ucell.atoms[0].tau;
-        delete[] ucell.atoms[0].iw2l;
-        delete[] ucell.atoms[0].iw2m;
-        delete[] ucell.atoms[0].iw2n;
-        delete[] ucell.atoms;
-    }
-
-#ifdef __MPI
-    void init_parav()
-    {
-        int nb = 2;
-        int global_row = test_size * test_nw;
-        int global_col = test_size * test_nw;
-        std::ofstream ofs_running;
-        paraV = new Parallel_Orbitals();
-        paraV->init(global_row, global_col, nb, MPI_COMM_WORLD);
-        paraV->set_atomic_trace(ucell.get_iat2iwt(), test_size, global_row);
-    }
-#else
-    void init_parav()
-    {
-    }
-#endif
+struct DmCase
+{
+    int nlocal;
+    int nbands;
+    int nb;
+    int nk;
 };
 
-TEST_F(DMTest, dmk_from_psi_nspin1)
+double scalar_from_key(const std::uint64_t key)
 {
-    // initalize a kvectors
-    K_Vectors* kv = nullptr;
-    int nks = 2;
-    kv = new K_Vectors;
-    kv->set_nks(nks);
-    kv->kvec_d.resize(nks);
-    kv->kvec_d[1].x = 0.5;
-    // construct DM
-    std::cout << "dim0: " << paraV->dim0 << "    dim1:" << paraV->dim1 << std::endl;
-    std::cout << "nrow: " << paraV->nrow << "    ncol:" << paraV->ncol << std::endl;
-    int nspin = 1;
-    module_dm::DensityMatrix<double, double> DM(kv, paraV, nspin);
-    // compare
-    EXPECT_EQ(DM.get_dmk_nks(), kv->get_nks());
-    EXPECT_EQ(DM.get_dmk_nrow(), paraV->nrow);
-    EXPECT_EQ(DM.get_dmk_ncol(), paraV->ncol);
+    const std::uint64_t mixed = (key * 6364136223846793005ULL + 1442695040888963407ULL) >> 33;
+    return static_cast<double>(mixed) / static_cast<double>(1ULL << 31) - 1.0;
+}
 
-    // set elements of DMK
-    for (int is = 1; is <= nspin; is++)
+template <typename T>
+T matrix_value(const std::uint64_t key);
+
+template <>
+double matrix_value<double>(const std::uint64_t key)
+{
+    return scalar_from_key(key);
+}
+
+template <>
+std::complex<double> matrix_value<std::complex<double>>(const std::uint64_t key)
+{
+    return std::complex<double>(scalar_from_key(key), scalar_from_key(key + 17ULL));
+}
+
+template <typename T>
+T wfc_value(const std::uint64_t ik, const std::uint64_t iband, const std::uint64_t ibasis)
+{
+    return matrix_value<T>((ik * 1000003ULL + iband) * 1000003ULL + ibasis);
+}
+
+double conjugate(const double x)
+{
+    return x;
+}
+
+std::complex<double> conjugate(const std::complex<double>& x)
+{
+    return std::conj(x);
+}
+
+void init_orbitals(Parallel_Orbitals& pv, const DmCase& dc)
+{
+#ifdef __MPI
+    ASSERT_EQ(pv.para_2d().init(dc.nlocal, dc.nlocal, dc.nb, MPI_COMM_WORLD, false), 0);
+    std::ofstream ofs_running;
+    std::ofstream ofs_warning;
+    ASSERT_EQ(pv.set_wfc_and_mo_sizes(dc.nbands, ofs_running, ofs_warning), 0);
+    pv.set_wfc_and_mo_layouts(dc.nlocal, dc.nbands);
+#else
+    pv.para_2d().set_serial(dc.nlocal, dc.nlocal);
+#endif
+}
+
+template <typename T>
+psi::Psi<T> make_wfc(const Parallel_Orbitals& pv, const DmCase& dc)
+{
+    const int nrow = pv.para_2d().nrloc();
+#ifdef __MPI
+    const int ncol = pv.wfc_layout().ncloc();
+#else
+    const int ncol = dc.nbands;
+#endif
+    psi::Psi<T> wfc(dc.nk, ncol, nrow, nrow, true);
+    for (int ik = 0; ik < dc.nk; ++ik)
     {
-        for (int ik = 0; ik < kv->get_nks() / nspin; ik++)
+        wfc.fix_k(ik);
+        T* block = wfc.get_pointer();
+        for (int ib = 0; ib < ncol; ++ib)
         {
-            for (int i = 0; i < paraV->nrow; i++)
+#ifdef __MPI
+            const int iband_int = pv.wfc_layout().icglb(ib);
+#else
+            const int iband_int = ib;
+#endif
+            const std::uint64_t iband = static_cast<std::uint64_t>(iband_int);
+            for (int iw = 0; iw < nrow; ++iw)
             {
-                for (int j = 0; j < paraV->ncol; j++)
-                {
-                    DM.set_dmk(is, ik, i, j, is + ik * i + j);
-                }
+#ifdef __MPI
+                const int ibasis_int = pv.para_2d().irglb(iw);
+#else
+                const int ibasis_int = iw;
+#endif
+                const std::uint64_t ibasis = static_cast<std::uint64_t>(ibasis_int);
+                const std::size_t idx = static_cast<std::size_t>(ib) * static_cast<std::size_t>(nrow) + iw;
+                block[idx] = wfc_value<T>(static_cast<std::uint64_t>(ik), iband, ibasis);
             }
         }
     }
-    // compare
-    for (int is = 1; is <= nspin; is++)
+    return wfc;
+}
+
+// Band 1 and trailing bands are empty; k-point 2 has zero weight on every band.
+ModuleBase::matrix make_wg(const DmCase& dc)
+{
+    ModuleBase::matrix wg(dc.nk, dc.nbands);
+    for (int ik = 0; ik < dc.nk; ++ik)
     {
-        for (int ik = 0; ik < kv->get_nks() / nspin; ik++)
+        const int occupied = (ik == 2) ? 0 : (dc.nbands / (ik + 2) + 1);
+        for (int ib = 0; ib < dc.nbands; ++ib)
         {
-            for (int i = 0; i < paraV->nrow; i++)
+            const bool is_occupied = (ib < occupied && ib != 1);
+            wg(ik, ib) = is_occupied ? (2.0 - 2.0 * ib / dc.nbands) / (ik + 1) : 0.0;
+        }
+    }
+    return wg;
+}
+
+template <typename T>
+std::vector<T> summed_dmk(const Parallel_Orbitals& pv,
+                          const DmCase& dc,
+                          const ModuleBase::matrix& wg,
+                          const int ik)
+{
+    const int nrow = pv.para_2d().nrloc();
+    const int ncol = pv.para_2d().ncloc();
+    std::vector<T> dmk(static_cast<std::size_t>(nrow) * static_cast<std::size_t>(ncol), T(0.0));
+    for (int ib = 0; ib < dc.nbands; ++ib)
+    {
+        const double weight = wg(ik, ib);
+        if (weight == 0.0)
+        {
+            continue;
+        }
+        for (int jl = 0; jl < ncol; ++jl)
+        {
+#ifdef __MPI
+            const int jg_int = pv.para_2d().icglb(jl);
+#else
+            const int jg_int = jl;
+#endif
+            const T right = weight * conjugate(wfc_value<T>(static_cast<std::uint64_t>(ik),
+                                                            static_cast<std::uint64_t>(ib),
+                                                            static_cast<std::uint64_t>(jg_int)));
+            for (int il = 0; il < nrow; ++il)
             {
-                for (int j = 0; j < paraV->ncol; j++)
-                {
-                    EXPECT_EQ(DM.get_dmk(is, ik, i, j), is + ik * i + j);
-                }
+#ifdef __MPI
+                const int ig_int = pv.para_2d().irglb(il);
+#else
+                const int ig_int = il;
+#endif
+                const T left = wfc_value<T>(static_cast<std::uint64_t>(ik),
+                                            static_cast<std::uint64_t>(ib),
+                                            static_cast<std::uint64_t>(ig_int));
+                const std::size_t idx = static_cast<std::size_t>(jl) * static_cast<std::size_t>(nrow) + il;
+                dmk[idx] += left * right;
             }
         }
     }
-    // test for get_dmk_ptr
-    for (int is = 1; is <= nspin; is++)
+    return dmk;
+}
+
+template <typename TK>
+void check_case(const DmCase& dc)
+{
+    Parallel_Orbitals pv;
+    init_orbitals(pv, dc);
+
+    const std::vector<ModuleBase::Vector3<double>> kvec(dc.nk, ModuleBase::Vector3<double>(0.0, 0.0, 0.0));
+    module_dm::DensityMatrix<TK, double> dm(&pv, 1, kvec, dc.nk, 1);
+
+    const std::size_t block_size
+        = static_cast<std::size_t>(pv.para_2d().nrloc()) * static_cast<std::size_t>(pv.para_2d().ncloc());
+    for (int ik = 0; ik < dc.nk; ++ik)
     {
-        int ik_begin = (is - 1) * kv->get_nks() / nspin;
-        for (int ik = 0; ik < kv->get_nks() / nspin; ik++)
+        TK* ptr = dm.get_dmk_ptr(ik);
+        std::fill(ptr, ptr + block_size, TK(3.25));
+    }
+
+    const psi::Psi<TK> wfc = make_wfc<TK>(pv, dc);
+    const ModuleBase::matrix wg = make_wg(dc);
+    module_dm::dm_from_psi(&pv, wg, wfc, dm);
+
+    double max_err = 0.0;
+    for (int ik = 0; ik < dc.nk; ++ik)
+    {
+        const std::vector<TK> expected = summed_dmk<TK>(pv, dc, wg, ik);
+        const TK* actual = dm.get_dmk_ptr(ik);
+        for (std::size_t i = 0; i < block_size; ++i)
         {
-            double* ptr = DM.get_dmk_ptr(ik + ik_begin);
-            for (int i = 0; i < paraV->nrow; i++)
-            {
-                for (int j = 0; j < paraV->ncol; j++)
-                {
-                    // std::cout << ptr[i*paraV->ncol+j] << " ";
-                    EXPECT_EQ(ptr[i * paraV->ncol + j], is + ik * i + j);
-                }
-            }
+            const double diff = std::abs(actual[i] - expected[i]);
+            max_err = std::max(max_err, diff);
         }
     }
-    // delete kv
-    delete kv;
+    const double tol = 1e-12 * dc.nbands;
+    EXPECT_LT(max_err, tol);
+}
+
+} // namespace
+
+TEST(DmFromPsiTest, RealSkipsTrailingEmptyBands)
+{
+    const DmCase dc{18, 12, 3, 3};
+    check_case<double>(dc);
+}
+
+TEST(DmFromPsiTest, ComplexSkipsTrailingEmptyBands)
+{
+    const DmCase dc{18, 14, 3, 4};
+    check_case<std::complex<double>>(dc);
 }
 
 int main(int argc, char** argv)
@@ -168,7 +247,7 @@ int main(int argc, char** argv)
     MPI_Init(&argc, &argv);
 #endif
     testing::InitGoogleTest(&argc, argv);
-    int result = RUN_ALL_TESTS();
+    const int result = RUN_ALL_TESTS();
 #ifdef __MPI
     MPI_Finalize();
 #endif
